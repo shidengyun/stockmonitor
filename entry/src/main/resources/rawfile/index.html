@@ -1,0 +1,95 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+<title>持仓监控</title><link rel="stylesheet" href="screen.css"><main>
+<header><div><small>A 股 · 持仓组合</small><h1>持仓监控</h1></div><button id="refresh" disabled>刷新行情</button></header>
+<section class="summary"><label>持仓总市值（元）</label><strong id="value">—</strong><span id="profit">等待行情</span><div id="day-pnl"></div></section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
+<nav><button data-page="positions" aria-pressed="true">持仓</button><button data-page="watch">自选</button><button data-page="events">提醒</button><button data-page="trades">交易</button><button data-page="scan">扫描</button><button data-page="stats">统计</button><button data-page="config">配置</button></nav>
+<section id="positions">
+<label class="position-order">持仓排序<select id="position-order">
+  <option value="default">默认顺序</option><option value="gain">当日盈利优先</option>
+  <option value="loss">当日亏损优先</option><option value="weight">持仓占比从高到低</option>
+</select></label><div id="position-list"></div></section>
+<section id="watch" hidden>
+<h2>自选股</h2><p>自选股不持仓，但同样计算策略信号与到价提醒。</p>
+<form id="watch-form" class="inline-form">
+  <label>代码<input id="watch-code" inputmode="numeric" pattern="\d{6}" maxlength="6" required placeholder="6 位代码"></label>
+  <label>名称<input id="watch-name" placeholder="可选"></label>
+  <button>添加自选</button>
+</form><p id="watch-feedback" role="status"></p><div id="watch-list"></div>
+</section>
+<section id="events" hidden><button id="permission">开启系统通知</button><button id="preview-alert">预览到价提醒</button><label class="sound-setting"><input type="checkbox" id="alert-sound"> 到价时播放提示音</label><audio id="alert-tone" preload="auto" src="price-alert.wav"></audio><p>交易时段保持应用在前台，每 60 秒检查一次行情；开启系统通知后，切到后台或锁屏时也会按阈值每 60 秒检查并提醒。</p><h2>自定义到价提醒</h2><div id="all-targets"></div><h2>触发记录</h2><div id="log"></div></section>
+<section id="trades" hidden>
+<h2>待确认网格提醒</h2><p>确认后按提醒方向与股数更新持仓股数和成本。</p><div id="pending-grid"></div>
+<h2>手动补录交易</h2>
+<form id="trade-form" class="inline-form">
+  <label>代码<input id="trade-code" inputmode="numeric" pattern="\d{6}" maxlength="6" required></label>
+  <label>方向<select id="trade-action"><option value="BUY">买入</option><option value="SELL">卖出</option></select></label>
+  <label>价格<input id="trade-price" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
+  <label>股数<input id="trade-shares" type="number" inputmode="numeric" min="1" step="1" required></label>
+  <label>备注<input id="trade-note" placeholder="可选"></label>
+  <button>记入交易</button>
+</form><p id="trade-feedback" role="status"></p>
+<h2>交易流水</h2><div id="trade-list"></div>
+</section>
+<section id="scan" hidden><h2>全 A 收盘扫描</h2><p>交易日 15:35 后，保持应用在前台即可自动扫描。先用报价预筛剔除停牌股，再分批拉取 K 线；中途退出后可继续。</p><button id="scanButton" disabled>开始扫描</button> <button id="export" hidden>导出 Excel</button><p id="progress"></p><div id="results"></div><h2>历史扫描</h2><div id="scan-history"></div></section>
+<section id="stats" hidden>
+<h2>每日收盘摘要</h2><p id="stats-summary">暂无收盘快照</p>
+<canvas id="equity" aria-label="持仓市值走势"></canvas><p id="equity-status" role="status"></p>
+<p><button id="summary-now">生成今日收盘摘要</button></p>
+<h2>快照记录</h2><div id="snapshot-list"></div>
+</section>
+<section id="config" hidden>
+<h2>持仓与网格配置</h2><p>修改后点击“保存配置”生效；配置保存在本机，不会改动安装包内的默认配置。</p>
+<p id="config-feedback" role="status"></p>
+<div id="config-portfolio"></div>
+<form id="holding-form" class="inline-form">
+  <label>代码<input id="holding-code" inputmode="numeric" pattern="\d{6}" maxlength="6" required placeholder="6 位代码"></label>
+  <label>名称<input id="holding-name" required></label>
+  <label>股数<input id="holding-shares" type="number" inputmode="numeric" min="0" step="1" required></label>
+  <label>成本<input id="holding-cost" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
+  <button>添加持仓</button>
+</form>
+<div id="config-grid"></div>
+<p class="config-actions"><button id="save-config">保存配置</button> <button id="reset-config">恢复默认配置</button></p>
+<h2>备份与迁移</h2><p>导出内容包含持仓与网格配置、自选股、到价提醒、交易流水和收盘快照。</p>
+<p class="config-actions"><button id="export-backup">导出备份</button> <button id="import-backup">导入备份</button></p>
+<p id="backup-feedback" role="status"></p>
+</section>
+</main>
+<dialog id="stock-detail" aria-labelledby="stock-name">
+  <header><div><small id="stock-code"></small><h2 id="stock-name"></h2></div><button id="close-chart">返回持仓</button></header>
+  <p id="stock-position"></p>
+  <p><button id="toggle-watch" hidden>加入自选</button></p>
+  <details id="target-settings"><summary>设置到价提醒</summary>
+    <form id="target-form">
+      <label>触发条件<select id="target-direction"><option value="up">涨至或高于</option><option value="down">跌至或低于</option></select></label>
+      <label>目标价（元）<input id="target-price" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
+      <button>保存</button>
+    </form>
+    <p>每个方向可设一个价格，下一次有效行情满足条件时提醒一次。</p>
+    <div id="stock-targets"></div><p id="target-feedback" role="status"></p>
+  </details>
+  <div class="chart-heading"><label class="chart-kind">K 线周期<select id="chart-kind">
+    <option value="0">日 K 线</option><option value="1">1 分钟</option><option value="5">5 分钟</option>
+    <option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option>
+  </select></label><div id="chart-period" role="group" aria-label="显示的交易日数">
+    <button data-days="20" aria-pressed="false">20 日</button>
+    <button data-days="60" aria-pressed="true">60 日</button>
+    <button data-days="120" aria-pressed="false">120 日</button>
+  </div></div>
+  <p id="chart-status" role="status"></p><button id="retry-chart" hidden>重新加载</button>
+  <div id="chart-body" hidden>
+    <div class="averages"><span id="ma5"></span><span id="ma20"></span></div>
+    <div class="overlays" id="chart-overlays"></div>
+    <canvas id="candles" aria-label="K 线及成交量，可点选查看明细"></canvas>
+    <div class="chart-date"><button id="prev-bar" aria-label="上一根 K 线">‹</button><strong id="bar-day"></strong><button id="next-bar" aria-label="下一根 K 线">›</button></div>
+    <dl id="bar-data"></dl>
+  </div>
+</dialog>
+<dialog id="price-alert" aria-labelledby="price-alert-title">
+  <h2 id="price-alert-title">到价提醒</h2>
+  <p id="tone-error" hidden role="status">提示音播放失败，可关闭弹窗后重试预览。</p>
+  <ul id="price-alert-list"></ul>
+  <div id="alert-grid-actions"></div>
+  <button id="dismiss-alert" autofocus>知道了</button>
+</dialog>
+<script src="runtime/pyodide.js"></script><script src="core.js"></script><script src="app.js"></script><script src="chart.js"></script></html>

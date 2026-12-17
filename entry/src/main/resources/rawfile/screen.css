@@ -1,0 +1,72 @@
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#182d29;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}main{max-width:680px;margin:auto;padding:20px 16px 40px}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}header{margin:4px 0 15px}h1{font-size:29px;letter-spacing:-1px;margin:2px 0}small,label,p,.meta{color:#536861;font-size:13px}button{border:1px solid #b9cbc3;background:#fff;border-radius:10px;color:#214b3c;min-height:42px;padding:6px 14px;font:inherit}button:disabled{opacity:.55}.summary{background:#193e33;color:white;border-radius:18px;padding:19px 22px}.summary label{color:#c6d8cf}.summary strong{display:block;font-size:36px}.summary span{font-size:14px}nav{margin:16px 0 12px;justify-content:flex-start;flex-wrap:wrap}nav button{flex:1 1 70px}nav button[aria-pressed=true]{background:#285845;color:white}article,#scan,#events,#watch,#trades,#stats,#config{padding:16px;background:white;border-radius:14px;margin-bottom:10px}article p{margin:8px 0 0}.price{font-size:22px;font-weight:650}h2{margin:0;font-size:19px}h3{margin:16px 0 6px;font-size:15px}.up{color:#a72e32}.down{color:#117051}details{margin-top:10px}summary{color:#355c50;cursor:pointer}.tag{border-top:1px solid #e1e8e4;padding-top:9px}.notice{padding:10px 0;border-bottom:1px solid #e1e8e4}#status{min-height:20px}
+section[hidden]{display:none}
+
+.stock-link{display:flex;width:100%;align-items:center;justify-content:space-between;text-align:left;border:0;border-radius:0;padding:0;color:inherit}
+.quote-link{display:grid;text-align:right}
+.quote-link small{color:#285845}
+#stock-detail{width:min(94vw,500px);max-height:90vh;overflow:auto;padding:20px;border:0;border-radius:18px;color:#182d29;background:white}
+#stock-detail::backdrop{background:rgba(12,32,26,.52)}
+#stock-position{margin:12px 0 22px}
+.chart-heading,.chart-date{display:flex;justify-content:space-between;align-items:center}
+.chart-heading span,dt{font-size:13px;color:#536861}
+#candles{display:block;width:100%;height:230px;touch-action:pan-y}
+.chart-date{margin:10px 0}
+.chart-date button{min-width:44px;font-size:22px}
+#bar-data{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 0}
+#bar-data dd{margin:0;font-weight:600}
+
+#price-alert{width:min(90vw,420px);max-height:80vh;border:0;border-radius:16px;padding:22px;color:#182d29}
+#price-alert::backdrop{background:rgba(12,32,26,.52)}
+#price-alert-list{padding:0;list-style:none;max-height:46vh;overflow:auto}
+#price-alert-list li{padding:10px 0;border-top:1px solid #e1e8e4}
+#dismiss-alert{width:100%;background:#285845;color:white}
+
+#day-pnl{font-size:14px;margin-top:8px}
+#target-settings{margin:0 0 15px;border-block:1px solid #dbe4de;padding:10px 0}
+#target-form{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:12px}
+#target-form label{display:grid;gap:3px;flex:1;min-width:90px}
+#target-form input,#target-form select{width:100%;min-height:42px;border:1px solid #b9cbc3;background:white;color:inherit;border-radius:8px;padding:6px;font:inherit}
+.target-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 0}
+#events h2,#trades h2,#scan h2,#stats h2,#config h2{margin-top:18px}
+
+.position-order{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}
+.position-order select,#chart-period button{font:inherit;color:#214b3c;border:1px solid #b9cbc3;background:#fff;border-radius:8px;padding:6px 10px;min-height:40px}
+#chart-period{display:flex;gap:4px}
+#chart-period button{font-size:13px}
+#chart-period [aria-pressed=true]{background:#285845;color:#fff;border-color:#285845}
+.averages{display:flex;gap:14px;flex-wrap:wrap;font-size:12px}
+#ma5{color:#985018} #ma20{color:#5659a8}
+
+#chart-period[hidden]{display:none}
+.chart-kind{display:grid;gap:2px;font-size:12px}
+#chart-kind{font:inherit;font-size:15px;min-height:40px;color:#214b3c;background:white;border:1px solid #b9cbc3;border-radius:8px;padding:5px 8px}
+
+.sound-setting{display:flex;align-items:center;gap:6px;min-height:44px;font-size:15px}
+
+#warnings{background:#fff6e0;border:1px solid #ecd28f;border-radius:10px;padding:8px 12px;color:#755210}
+#warnings[hidden]{display:none}
+.inline-form{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin:10px 0}
+.inline-form label{display:grid;gap:3px;flex:1 1 110px;min-width:0}
+.inline-form input,.inline-form select,.config-row input,.config-row select{width:100%;min-width:0;min-height:42px;border:1px solid #b9cbc3;background:white;color:inherit;border-radius:8px;padding:6px 8px;font:inherit}
+.inline-form button{flex:0 0 auto}
+.badge{display:inline-block;font-size:11px;line-height:1.4;padding:1px 6px;border-radius:999px;background:#e8efec;color:#285845;margin-left:4px;vertical-align:middle;font-weight:500}
+.badge.new{background:#a72e32;color:#fff}
+.badge.pending{background:#fff0c8;color:#755210}
+.card{border-top:1px solid #e1e8e4;padding:10px 0}
+.card:first-child{border-top:0;padding-top:0}
+.card-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.card-actions button{min-height:36px;padding:4px 10px;font-size:13px}
+.muted{color:#7b8d87}
+.positive{color:#a72e32}.negative{color:#117051}
+.config-row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;align-items:end;border-top:1px solid #e1e8e4;padding:10px 0}
+.config-row label{display:grid;gap:2px;font-size:12px}
+.config-row button{align-self:end;min-height:42px;padding:4px 10px}
+.config-row.wide{grid-template-columns:repeat(2,minmax(0,1fr))}
+.config-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.overlays{display:flex;flex-wrap:wrap;gap:10px;font-size:12px;margin:6px 0 4px;min-height:0}
+.overlays:empty{display:none}
+.overlays span{white-space:nowrap}
+.ov-buy{color:#a72e32}.ov-sl{color:#117051}.ov-tp{color:#985018}.ov-grid{color:#5659a8}
+#equity{display:block;width:100%;height:170px;background:#f8faf9;border-radius:10px;margin:10px 0}
+#scan-history,#snapshot-list,#trade-list,#pending-grid,#log,#watch-list,#all-targets{font-size:14px}
+#stock-detail header{margin:0 0 4px}

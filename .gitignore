@@ -1,0 +1,26 @@
+# 构建产物
+.hvigor/
+entry/build/
+entry/.preview/
+build/
+*.hap
+*.hsp
+*.har
+*.app
+
+# 依赖
+oh_modules/
+entry/oh_modules/
+node_modules/
+
+# IDE
+.idea/
+*.iml
+
+# 本地配置
+local.properties
+
+# Python
+__pycache__/
+*.pyc
+.DS_Store

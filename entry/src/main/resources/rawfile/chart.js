@@ -1,0 +1,286 @@
+'use strict';
+(() => {
+  const dialog = $('stock-detail');
+  const canvas = $('candles');
+  const left = 52;
+  const right = 6;
+  let stock, history = [], rows = [], selected = 0, generation = 0, days = 60;
+  let minutes = 0;
+  const averages = [{period:5, key:'ma5', color:'#985018'}, {period:20, key:'ma20', color:'#5659a8'}];
+  const overlayColors = {buy:'#a72e32', sl:'#117051', tp:'#985018', grid:'#5659a8'};
+
+  function signalOf(code) {
+    return saved.portfolio?.stocks?.find(r => r.code === code)?.signal ||
+      saved.watchRows?.find(r => r.code === code)?.signal || null;
+  }
+  function overlayLines() {
+    if (minutes || !stock || !rows.length) return [];
+    const out = [], sig = signalOf(stock.code);
+    if (sig) {
+      if (sig.buy > 0) out.push({price: sig.buy, kind: 'buy', label: '买点 ' + sig.buy, dash: [5, 4]});
+      if (sig.sl > 0) out.push({price: sig.sl, kind: 'sl', label: '止损 ' + sig.sl, dash: [5, 4]});
+      if (sig.tp > 0) out.push({price: sig.tp, kind: 'tp', label: '止盈 ' + sig.tp, dash: [5, 4]});
+    }
+    const g = config?.grid?.[stock.code];
+    if (g && window.StockCore) {
+      const state = saved.state?.[stock.code];
+      const current = state?.current_grid;
+      let from = -g.max_buy_grid, to = g.max_sell_grid;
+      if (Number.isInteger(current)) { from = Math.max(from, current - 1); to = Math.min(to, current + 1); }
+      for (let n = from; n <= to && out.length < 12; n++) {
+        const price = StockCore.gridPrice(g.base_price, g.step_pct, n, stock.code);
+        if (price > 0) out.push({price, kind: 'grid', label: '网格 ' + (n >= 0 ? '+' : '') + n + ' ' + price, dash: [2, 3]});
+      }
+    }
+    return out;
+  }
+  function renderOverlays(lines) {
+    const box = $('chart-overlays');
+    if (!lines.length) { box.innerHTML = ''; return; }
+    box.innerHTML = lines.map(l => '<span class="ov-' + l.kind + '">' + escapeHtml(l.label) + '</span>').join('');
+  }
+
+  function calculateAverages(data) {
+    for (const {period, key} of averages) {
+      let sum = 0;
+      data.forEach((row, i) => {
+        sum += row.close;
+        if (i >= period) sum -= data[i - period].close;
+        row[key] = i >= period - 1 ? sum / period : null;
+      });
+    }
+  }
+
+  function mergeQuote(bars, quote, today) {
+    if (!quote || quote.stamp.slice(0,10) !== today || quote.stamp.slice(11) < '09:30:00') return false;
+    const {open, high, low, price, volume, stamp} = quote;
+    if (![open, high, low, price, volume].every(Number.isFinite) || volume <= 0 ||
+        low <= 0 || low > Math.min(open,price) || high < Math.max(open,price)) return false;
+    const last = bars[bars.length - 1];
+    if (last && (last.day > today || (last.day === today && (last.volume > volume ||
+        (last.stamp && last.stamp >= stamp))))) return false;
+    const bar = {day:today, open, high, low, close:price, volume, stamp};
+    if (last?.day === today) bars[bars.length - 1] = bar;
+    else bars.push(bar);
+    return true;
+  }
+
+  function setPeriod(value, followLatest = false) {
+    const day = followLatest ? undefined : rows[selected]?.day;
+    days = value;
+    const latestDay = history.at(-1)?.day.slice(0,10);
+    rows = minutes ? history.filter(r => r.day.startsWith(latestDay)) : history.slice(-days);
+    for (const button of $('chart-period').querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', Number(button.dataset.days) === days);
+    }
+    if (!rows.length) return;
+    $('chart-status').textContent = minutes
+      ? latestDay+' · '+minutes+' 分钟 K 线 · 共 '+rows.length+' 根 · 按周期结束时间标记'
+      : '共 '+rows.length+' 个交易日 · 点选查看当日数据';
+    const index = rows.findIndex(r => r.day === day);
+    select(index < 0 ? rows.length - 1 : index);
+  }
+  $('chart-period').onclick = event => {
+    const button = event.target.closest('[data-days]');
+    if (button) setPeriod(Number(button.dataset.days));
+  };
+
+  function draw() {
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !rows.length) return;
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * ratio);
+    canvas.height = Math.round(height * ratio);
+    const ctx = canvas.getContext('2d');
+    ctx.scale(ratio, ratio);
+    const step = (width - left - right) / rows.length;
+    const x = i => left + step * (i + 0.5);
+    const visibleAverages = rows.flatMap(r => [r.ma5, r.ma20]).filter(Number.isFinite);
+    const high = Math.max(...visibleAverages, ...rows.map(r => r.high));
+    const low = Math.min(...visibleAverages, ...rows.map(r => r.low));
+    const pad = Math.max((high - low) * 0.05, 0.01);
+    const top = high + pad, bottom = low - pad;
+    const priceY = price => 8 + (top - price) / (top - bottom) * 138;
+    const maxVolume = Math.max(1, ...rows.map(r => r.volume));
+    function line(x1, y1, x2, y2, color) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.font = '11px system-ui';
+    ctx.fillStyle = '#536861';
+    for (let i = 0; i <= 3; i++) {
+      const price = top - (top - bottom) * i / 3;
+      const y = priceY(price);
+      ctx.fillText(price.toFixed(2), 0, y + 4);
+      line(left, y, width - right, y, '#e3eae7');
+    }
+    ctx.fillText('成交量', 0, 184);
+    ctx.fillText(rows[0].day.slice(minutes ? 11 : 5, minutes ? 16 : undefined), left, height - 3);
+    ctx.textAlign = 'right';
+    ctx.fillText(rows[rows.length - 1].day.slice(minutes ? 11 : 5, minutes ? 16 : undefined), width - right, height - 3);
+    line(x(selected), 5, x(selected), 205, '#72867d');
+    rows.forEach((r, i) => {
+      const color = r.close > r.open ? '#b33639' : r.close < r.open ? '#157454' : '#667771';
+      const barWidth = Math.max(1, step * 0.72);
+      line(x(i), priceY(r.high), x(i), priceY(r.low), color);
+      ctx.fillStyle = color;
+      ctx.fillRect(x(i) - barWidth / 2, priceY(Math.max(r.open, r.close)), barWidth, Math.max(1, Math.abs(priceY(r.open) - priceY(r.close))));
+      const volumeHeight = r.volume / maxVolume * 42;
+      ctx.fillRect(x(i) - barWidth / 2, 205 - volumeHeight, barWidth, volumeHeight);
+    });
+    for (const {key, color} of averages) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      let started = false;
+      rows.forEach((r, i) => {
+        if (r[key] === null) return;
+        if (started) ctx.lineTo(x(i), priceY(r[key]));
+        else ctx.moveTo(x(i), priceY(r[key]));
+        started = true;
+      });
+      ctx.stroke();
+    }
+    const lines = overlayLines();
+    renderOverlays(lines);
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1;
+    ctx.font = '10px system-ui';
+    for (const l of lines) {
+      if (!(l.price >= bottom && l.price <= top)) continue;
+      const y = priceY(l.price);
+      ctx.strokeStyle = overlayColors[l.kind];
+      ctx.setLineDash(l.dash);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(width - right, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = overlayColors[l.kind];
+      ctx.textAlign = 'right';
+      ctx.fillText(l.label, width - right - 2, y - 2);
+      ctx.textAlign = 'left';
+    }
+  }
+
+  function select(index) {
+    selected = Math.max(0, Math.min(rows.length - 1, index));
+    const r = rows[selected];
+    const forming = minutes && r.day.slice(0,10) === cnDay() && r.day.slice(11) > cnTime();
+    const intraday = forming || (r.stamp && r.stamp.slice(11) < '15:00:00');
+    $('bar-day').textContent = r.stamp ? r.day+' · '+(intraday?'盘中 ':'收盘 ')+r.stamp.slice(11,16) : r.day.slice(0,16)+(forming?' · 形成中':'');
+    for (const {period, key} of averages) {
+      $(key).textContent = period+(minutes?' 周期均线 ':' 日均线 ')+(r[key] === null ? '—' : money(r[key]));
+    }
+    $('prev-bar').disabled = selected === 0;
+    $('next-bar').disabled = selected === rows.length - 1;
+    const fields = [['开盘', money(r.open)], ['最高', money(r.high)], ['最低', money(r.low)],
+      [intraday ? '最新' : '收盘', money(r.close)], ['成交量（万股）', money(r.volume / 10000)]];
+    $('bar-data').innerHTML = fields.map(([label, value]) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>').join('');
+    draw();
+  }
+
+  $('chart-kind').onchange = () => {
+    minutes = Number($('chart-kind').value);
+    $('chart-period').hidden = minutes > 0;
+    load();
+  };
+
+  async function load(keep = false) {
+    const version = ++generation;
+    if (!keep) {
+      history = [];
+      rows = [];
+      $('chart-body').hidden = true;
+      $('chart-status').textContent = '正在加载 K 线…';
+    }
+    $('retry-chart').hidden = true;
+    try {
+      const raw = JSON.parse(await request('api/' + (minutes ? 'minute'+minutes : 'history') + '/' + symbol(stock.code)));
+      if (version !== generation) return;
+      const pattern = minutes ? /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/;
+      const data = raw.filter(r => r && pattern.test(r.day)).map(r => ({
+        day:r.day, open:+r.open, close:+r.close, high:+r.high, low:+r.low, volume:+r.volume
+      })).filter(r => [r.open,r.close,r.high,r.low,r.volume].every(Number.isFinite) &&
+        r.low > 0 && r.low <= Math.min(r.open,r.close) && r.high >= Math.max(r.open,r.close) && r.volume >= 0)
+        .sort((a,b) => a.day.localeCompare(b.day));
+      if (!minutes) mergeQuote(data, saved.quotes[stock.code], cnDay());
+      if (!data.length) throw Error('暂无该周期行情');
+      const followLatest = !rows.length || selected === rows.length - 1;
+      history = data;
+      calculateAverages(history);
+      $('chart-body').hidden = false;
+      setPeriod(days, followLatest);
+    } catch (error) {
+      if (version !== generation) return;
+      $('chart-status').textContent = 'K 线加载失败 · ' + error.message;
+      $('retry-chart').hidden = false;
+    }
+  }
+
+  function updateWatchButton() {
+    const button = $('toggle-watch');
+    if (!stock || !window.StockApp) { button.hidden = true; return; }
+    const watched = StockApp.isWatched(stock.code);
+    button.hidden = false;
+    button.textContent = watched ? '移出自选' : '加入自选';
+  }
+  document.addEventListener('click', event => {
+    if (dialog.open) return;
+    const button = event.target.closest('[data-stock]');
+    if (!button) return;
+    const code = button.dataset.stock;
+    const held = (saved.portfolio?.stocks || config?.portfolio || []).find(r => r.code === code);
+    const watched = (window.StockApp ? (saved.watchRows || []).find(r => r.code === code) : null) || null;
+    if (held) {
+      stock = held;
+      $('stock-position').textContent = '持仓 ' + held.shares + ' 股 · 成本 ' + held.cost + ' 元 · 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
+    } else if (held === undefined && config?.portfolio?.some(r => r.code === code)) {
+      const row = config.portfolio.find(r => r.code === code);
+      stock = row;
+      $('stock-position').textContent = '持仓 0 股 · 成本 ' + row.cost + ' 元';
+    } else {
+      const name = watched?.name || (saved.quotes?.[code]?.name) || code;
+      stock = {code, name, shares: 0, cost: 0};
+      $('stock-position').textContent = '自选股（未持仓）· 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
+    }
+    $('stock-name').textContent = stock.name;
+    $('stock-code').textContent = stock.code;
+    $('target-settings').open = false;
+    $('target-price').value = '';
+    $('target-direction').value = 'up';
+    $('target-feedback').textContent = '';
+    updateWatchButton();
+    renderTargets();
+    dialog.showModal();
+    load();
+  });
+  $('toggle-watch').onclick = () => {
+    if (!stock || !window.StockApp) return;
+    StockApp.toggleWatch(stock.code, stock.name);
+    updateWatchButton();
+  };
+  document.addEventListener('quotes-updated', () => {
+    if (!dialog.open) return;
+    if (minutes) { load(true); return; }
+    if (!rows.length) return;
+    const followLatest = selected === rows.length - 1;
+    if (mergeQuote(history, saved.quotes[stock.code], cnDay())) {
+      calculateAverages(history);
+      setPeriod(days, followLatest);
+    }
+  });
+  dialog.addEventListener('close', () => { generation++; $('chart-overlays').innerHTML = ''; });
+  $('close-chart').onclick = () => dialog.close();
+  $('retry-chart').onclick = () => load();
+  $('prev-bar').onclick = () => select(selected - 1);
+  $('next-bar').onclick = () => select(selected + 1);
+  canvas.addEventListener('click', event => {
+    const rect = canvas.getBoundingClientRect();
+    select(Math.floor((event.clientX - rect.left - left) / (rect.width - left - right) * rows.length));
+  });
+  window.addEventListener('resize', () => { if (dialog.open) draw(); });
+})();

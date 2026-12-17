@@ -1,0 +1,564 @@
+import { webview } from '@kit.ArkWeb';
+import { http } from '@kit.NetworkKit';
+
+import { picker, fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { notificationManager } from '@kit.NotificationKit';
+import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { common, wantAgent } from '@kit.AbilityKit';
+
+interface GridRule {
+  code: string;
+  name: string;
+  buyLevel: number | null;
+  buyPrice: number | null;
+  sellLevel: number | null;
+  sellPrice: number | null;
+  shares: number;
+}
+
+interface TargetRule {
+  code: string;
+  name: string;
+  direction: string;
+  price: number;
+}
+
+interface SignalRule {
+  code: string;
+  name: string;
+  buy: number;
+  sl: number;
+  tp: number;
+  holding: boolean;
+  signal: string;
+}
+
+interface MonitorRules {
+  day: string;
+  tradingDay: boolean;
+  grid: GridRule[];
+  targets: TargetRule[];
+  signals: SignalRule[];
+}
+
+interface QuoteItem {
+  price: number;
+  prevClose: number;
+  stamp: string;
+}
+
+interface ReportItem {
+  at: string;
+  text: string;
+}
+
+interface RemoteTarget {
+  url: string;
+  referer: string;
+}
+
+const origin = 'https://stock-monitor.invalid/';
+const symbolPattern = /^(sh|sz|bj)[0-9]{6}$/;
+const BUNDLE_NAME = 'com.dyshi.stockmonitor';
+
+function symbolOf(code: string): string {
+  if (/^[569]/.test(code)) {
+    return 'sh' + code;
+  }
+  if (/^[48]/.test(code)) {
+    return 'bj' + code;
+  }
+  return 'sz' + code;
+}
+
+function cnNow(): Date {
+  return new Date(Date.now() + 8 * 3600000);
+}
+
+function cnDayOf(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+function cnClockOf(d: Date): string {
+  return d.toISOString().slice(11, 19);
+}
+
+function isTradingWindow(d: Date): boolean {
+  const t = d.toISOString().slice(11, 16);
+  return (t >= '09:30' && t <= '11:30') || (t >= '13:00' && t <= '15:00');
+}
+
+function remoteTargets(path: string): RemoteTarget[] {
+  const parts = path.split('/');
+  const kind = parts[1];
+  const symbol = parts[2];
+  if (!symbol || parts.length !== 3) {
+    return [];
+  }
+  if (kind === 'quote' && symbol.split(',').length <= 20 && symbol.split(',').every((s: string) => symbolPattern.test(s))) {
+    return [
+      { url: 'https://hq.sinajs.cn/list=' + symbol, referer: 'https://finance.sina.com.cn/' },
+      { url: 'https://qt.gtimg.cn/q=' + symbol, referer: 'https://gu.qq.com/' }
+    ];
+  }
+  if (!symbolPattern.test(symbol)) {
+    return [];
+  }
+  if (/^minute(1|5|15|30|60)$/.test(kind)) {
+    return [{ url: 'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?ma=no&scale=' +
+      kind.substring(6) + '&symbol=' + symbol + '&datalen=300', referer: 'https://finance.sina.com.cn/' }];
+  }
+  if (kind === 'bars' || kind === 'history') {
+    const count = kind === 'bars' ? '95' : '320';
+    return [
+      { url: 'https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData?scale=240&ma=no&symbol=' +
+        symbol + '&datalen=' + count, referer: 'https://finance.sina.com.cn/' },
+      { url: 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=' + symbol + ',day,,,' + count + ',qfq',
+        referer: 'https://gu.qq.com/' }
+    ];
+  }
+  if (kind === 'shares') {
+    return [
+      { url: 'https://stock.finance.sina.com.cn/stock/api/jsonp.php/var%20KKE_ShareAmount_' + symbol +
+        '=/StockService.getAmountBySymbol?_=20&symbol=' + symbol, referer: 'https://finance.sina.com.cn/' },
+      { url: 'https://qt.gtimg.cn/q=' + symbol, referer: 'https://gu.qq.com/' }
+    ];
+  }
+  return [];
+}
+
+async function serveMarket(targets: RemoteTarget[], response: WebResourceResponse): Promise<void> {
+  response.setResponseIsReady(false);
+  let ok = false;
+  for (const target of targets) {
+    const client = http.createHttp();
+    try {
+      const result = await client.request(target.url, {
+        header: { 'Referer': target.referer, 'User-Agent': 'Mozilla/5.0' },
+        expectDataType: http.HttpDataType.ARRAY_BUFFER, connectTimeout: 7000, readTimeout: 15000,
+        usingCache: false
+      });
+      const body = result.result as ArrayBuffer;
+      if (result.responseCode === 200 && body && body.byteLength > 0) {
+        response.setResponseCode(200);
+        response.setResponseData(body);
+        ok = true;
+        break;
+      }
+    } catch (e) {
+      // 当前行情源失败，尝试下一个
+    } finally {
+      client.destroy();
+    }
+  }
+  if (!ok) {
+    response.setResponseCode(503);
+    response.setResponseData('');
+  }
+  response.setResponseIsReady(true);
+}
+
+async function fetchMarketText(url: string, referer: string): Promise<string> {
+  const client = http.createHttp();
+  try {
+    const result = await client.request(url, {
+      header: { 'Referer': referer, 'User-Agent': 'Mozilla/5.0' },
+      expectDataType: http.HttpDataType.ARRAY_BUFFER, connectTimeout: 7000, readTimeout: 10000,
+      usingCache: false
+    });
+    const body = result.result as ArrayBuffer;
+    if (result.responseCode !== 200 || !body || body.byteLength === 0) {
+      return '';
+    }
+    return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(body));
+  } catch (e) {
+    return '';
+  } finally {
+    client.destroy();
+  }
+}
+
+function parseQuoteText(text: string): Map<string, QuoteItem> {
+  const out: Map<string, QuoteItem> = new Map();
+  if (!text) {
+    return out;
+  }
+  const sina = /hq_str_(?:sh|sz|bj)(\d{6})="([^"]*)"/g;
+  let m = sina.exec(text);
+  while (m !== null) {
+    const f = m[2].split(',');
+    const price = Number(f[3]);
+    if (f.length >= 32 && price > 0 && /^\d{4}-\d\d-\d\d$/.test(f[30]) && /^\d\d:\d\d:\d\d$/.test(f[31])) {
+      out.set(m[1], { price: price, prevClose: Number(f[2]), stamp: f[30] + ' ' + f[31] });
+    }
+    m = sina.exec(text);
+  }
+  if (out.size > 0) {
+    return out;
+  }
+  const tencent = /v_(?:sh|sz|bj)(\d{6})="([^"]*)"/g;
+  m = tencent.exec(text);
+  while (m !== null) {
+    const f = m[2].split('~');
+    const price = f.length > 3 ? Number(f[3]) : 0;
+    const dt = f.length > 30 ? f[30] : '';
+    if (f.length >= 40 && price > 0 && /^\d{14}$/.test(dt)) {
+      const stamp = dt.slice(0, 4) + '-' + dt.slice(4, 6) + '-' + dt.slice(6, 8) + ' ' +
+        dt.slice(8, 10) + ':' + dt.slice(10, 12) + ':' + dt.slice(12, 14);
+      out.set(m[1], { price: price, prevClose: Number(f[4]), stamp: stamp });
+    }
+    m = tencent.exec(text);
+  }
+  return out;
+}
+
+class MonitorNotices {
+  private context: common.UIAbilityContext | null = null;
+  private rules: MonitorRules | null = null;
+  private timerId: number = -1;
+  private checking: boolean = false;
+  private taskRunning: boolean = false;
+  private reports: ReportItem[] = [];
+  private flags: Map<string, boolean> = new Map();
+  private lastAlert: Map<string, number> = new Map();
+  private alertedTargets: Set<string> = new Set();
+
+  attach(context: common.UIAbilityContext): void {
+    this.context = context;
+  }
+
+  async saveReport(day: string, encoded: string): Promise<void> {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) { return; }
+    const paths = await new picker.DocumentViewPicker().save({ newFileNames: ['今日可买入_' + day + '.xlsx'] });
+    if (!paths.length) { return; }
+    const data = new util.Base64Helper().decodeSync(encoded);
+    const file = fileIo.openSync(paths[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try {
+      fileIo.writeSync(file.fd, data.buffer);
+    } finally {
+      fileIo.closeSync(file);
+    }
+  }
+
+  async saveFile(fileName: string, text: string): Promise<string> {
+    try {
+      const safe = fileName.replace(/[\\/:*?"<>|]/g, '_');
+      const paths = await new picker.DocumentViewPicker().save({ newFileNames: [safe] });
+      if (!paths.length) { return ''; }
+      const file = fileIo.openSync(paths[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, text);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      return paths[0];
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async pickFile(): Promise<string> {
+    try {
+      const uris = await new picker.DocumentViewPicker().select({ maxSelectNumber: 1 });
+      if (!uris || uris.length === 0) { return ''; }
+      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_ONLY);
+      try {
+        const stat = fileIo.statSync(file.fd);
+        if (stat.size <= 0 || stat.size > 2097152) { return ''; }
+        const buf = new ArrayBuffer(stat.size);
+        fileIo.readSync(file.fd, buf);
+        return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+      } finally {
+        fileIo.closeSync(file);
+      }
+    } catch (e) {
+      return '';
+    }
+  }
+
+  enable(): void {
+    notificationManager.requestEnableNotification().catch(() => {});
+  }
+
+  publish(text: string): void {
+    notificationManager.publish({
+      id: Math.floor(Date.now() / 1000),
+      content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: '持仓监控', text: text.substring(0, 450) } }
+    }).catch(() => {});
+  }
+
+  setRules(json: string): void {
+    try {
+      const parsed = JSON.parse(json) as MonitorRules;
+      if (!parsed || !Array.isArray(parsed.grid) || !Array.isArray(parsed.targets) || !Array.isArray(parsed.signals)) {
+        return;
+      }
+      const keys: Set<string> = new Set();
+      for (const t of parsed.targets) {
+        keys.add(this.targetKey(t));
+      }
+      const kept: Set<string> = new Set();
+      this.alertedTargets.forEach((k: string) => {
+        if (keys.has(k)) { kept.add(k); }
+      });
+      this.alertedTargets = kept;
+      this.rules = parsed;
+      if (parsed.grid.length + parsed.targets.length + parsed.signals.length > 0) {
+        this.startTimer();
+        this.ensureContinuousTask();
+      }
+    } catch (e) {
+      // 忽略无法解析的规则
+    }
+  }
+
+  drainReports(): string {
+    const out = JSON.stringify(this.reports);
+    this.reports = [];
+    return out;
+  }
+
+  private targetKey(t: TargetRule): string {
+    return 't-' + t.code + '-' + t.direction + '-' + t.price;
+  }
+
+  private startTimer(): void {
+    if (this.timerId >= 0) {
+      return;
+    }
+    this.timerId = setInterval(() => { this.check(); }, 60000);
+    this.check();
+  }
+
+  private async ensureContinuousTask(): Promise<void> {
+    if (this.taskRunning || !this.context) {
+      return;
+    }
+    try {
+      const info: wantAgent.WantAgentInfo = {
+        wants: [{ bundleName: BUNDLE_NAME, abilityName: 'EntryAbility' }],
+        operationType: wantAgent.OperationType.START_ABILITY,
+        requestCode: 0,
+        wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
+      };
+      const agent = await wantAgent.getWantAgent(info);
+      await backgroundTaskManager.startBackgroundRunning(this.context,
+        backgroundTaskManager.BackgroundMode.DATA_TRANSFER, agent);
+      this.taskRunning = true;
+    } catch (e) {
+      this.taskRunning = false;
+    }
+  }
+
+  private async check(): Promise<void> {
+    if (this.checking) {
+      return;
+    }
+    const rules = this.rules;
+    if (!rules) {
+      return;
+    }
+    const now = cnNow();
+    const day = cnDayOf(now);
+    if (rules.day !== day || !rules.tradingDay) {
+      return;
+    }
+    const weekday = now.getUTCDay();
+    if (weekday === 0 || weekday === 6) {
+      return;
+    }
+    if (!isTradingWindow(now)) {
+      return;
+    }
+    const symbols: string[] = [];
+    for (const g of rules.grid) {
+      symbols.push(symbolOf(g.code));
+    }
+    for (const t of rules.targets) {
+      symbols.push(symbolOf(t.code));
+    }
+    for (const s of rules.signals) {
+      symbols.push(symbolOf(s.code));
+    }
+    const unique: string[] = Array.from(new Set(symbols));
+    if (unique.length === 0) {
+      return;
+    }
+    this.checking = true;
+    try {
+      const quotes = await this.fetchQuotes(unique);
+      if (quotes.size > 0) {
+        this.evaluate(rules, quotes, now);
+      }
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private async fetchQuotes(symbols: string[]): Promise<Map<string, QuoteItem>> {
+    const out: Map<string, QuoteItem> = new Map();
+    for (let i = 0; i < symbols.length; i += 20) {
+      const batch = symbols.slice(i, i + 20).join(',');
+      let text = await fetchMarketText('https://hq.sinajs.cn/list=' + batch, 'https://finance.sina.com.cn/');
+      let parsed = parseQuoteText(text);
+      if (parsed.size === 0) {
+        text = await fetchMarketText('https://qt.gtimg.cn/q=' + batch, 'https://gu.qq.com/');
+        parsed = parseQuoteText(text);
+      }
+      parsed.forEach((q: QuoteItem, code: string) => {
+        out.set(code, q);
+      });
+    }
+    return out;
+  }
+
+  private evaluate(rules: MonitorRules, quotes: Map<string, QuoteItem>, now: Date): void {
+    const at = cnDayOf(now) + ' ' + cnClockOf(now);
+    for (const g of rules.grid) {
+      const q = quotes.get(g.code);
+      if (!q) {
+        continue;
+      }
+      if (g.buyPrice !== null && g.buyLevel !== null) {
+        const hit = q.price <= g.buyPrice;
+        this.edge('grid-buy-' + g.code + '-' + g.buyLevel, hit,
+          g.name + ' ' + g.code + ' · 网格买入：现价 ' + q.price.toFixed(2) + ' 元，第 ' + g.buyLevel +
+          ' 格目标 ' + g.buyPrice.toFixed(2) + ' 元，每格 ' + g.shares + ' 股', at);
+      }
+      if (g.sellPrice !== null && g.sellLevel !== null) {
+        const hit = q.price >= g.sellPrice;
+        this.edge('grid-sell-' + g.code + '-' + g.sellLevel, hit,
+          g.name + ' ' + g.code + ' · 网格卖出：现价 ' + q.price.toFixed(2) + ' 元，第 ' + g.sellLevel +
+          ' 格目标 ' + g.sellPrice.toFixed(2) + ' 元，每格 ' + g.shares + ' 股', at);
+      }
+    }
+    for (const t of rules.targets) {
+      const key = this.targetKey(t);
+      if (this.alertedTargets.has(key)) {
+        continue;
+      }
+      const q = quotes.get(t.code);
+      if (!q) {
+        continue;
+      }
+      const hit = t.direction === 'up' ? q.price >= t.price : q.price <= t.price;
+      if (hit) {
+        this.alertedTargets.add(key);
+        this.alert(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + q.price + ' 元，' +
+          (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + ' 元', at);
+      }
+    }
+    for (const s of rules.signals) {
+      const q = quotes.get(s.code);
+      if (!q) {
+        continue;
+      }
+      const tag = s.holding ? '持仓' : '自选';
+      const sig = s.signal ? ' ' + s.signal : '';
+      if (s.buy > 0) {
+        this.edge('sig-buy-' + s.code, q.price <= s.buy,
+          s.name + ' ' + s.code + ' · 买入提醒[' + tag + ']' + sig + '：现价 ' + q.price.toFixed(2) +
+          ' 元，买入价 ' + s.buy.toFixed(2) + ' 元', at);
+      }
+      if (s.holding && s.sl > 0) {
+        this.edge('sig-sl-' + s.code, q.price <= s.sl,
+          s.name + ' ' + s.code + ' · 止损提醒：现价 ' + q.price.toFixed(2) + ' 元，止损价 ' +
+          s.sl.toFixed(2) + ' 元', at);
+      }
+      if (s.holding && s.tp > 0) {
+        this.edge('sig-tp-' + s.code, q.price >= s.tp,
+          s.name + ' ' + s.code + ' · 止盈提醒：现价 ' + q.price.toFixed(2) + ' 元，止盈价 ' +
+          s.tp.toFixed(2) + ' 元', at);
+      }
+    }
+  }
+
+  private edge(key: string, active: boolean, text: string, at: string): void {
+    const was = this.flags.get(key) === true;
+    this.flags.set(key, active);
+    if (!active || was) {
+      return;
+    }
+    const last = this.lastAlert.get(key);
+    if (last !== undefined && Date.now() - last < 30 * 60 * 1000) {
+      return;
+    }
+    this.lastAlert.set(key, Date.now());
+    this.alert(text, at);
+  }
+
+  private alert(text: string, at: string): void {
+    this.reports.push({ at: at, text: text });
+    if (this.reports.length > 50) {
+      this.reports.shift();
+    }
+    notificationManager.publish({
+      id: Math.floor(Date.now() / 1000),
+      content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: { title: '持仓监控 · 后台', text: text.substring(0, 450) } }
+    }).catch(() => {});
+  }
+}
+
+@Entry
+@Component
+struct Index {
+  private controller: webview.WebviewController = new webview.WebviewController();
+
+  private notices: MonitorNotices = new MonitorNotices();
+
+  aboutToAppear(): void {
+    this.notices.attach(getContext(this) as common.UIAbilityContext);
+  }
+
+  build() {
+    Column() {
+    Web({ src: origin + 'index.html', controller: this.controller })
+      .javaScriptAccess(true)
+      .mediaPlayGestureAccess(false)
+      .domStorageAccess(true)
+      .javaScriptProxy({ object: this.notices, name: 'notices',
+        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports'],
+        controller: this.controller })
+      .onInterceptRequest((event) => {
+        const result = new WebResourceResponse();
+        const url = event.request.getRequestUrl();
+        result.setResponseCode(404);
+        result.setReasonMessage('Not Found');
+        result.setResponseData('');
+        if (!url.startsWith(origin)) {
+          return result;
+        }
+        const path = url.substring(origin.length);
+        const upstream = remoteTargets(path);
+        if (upstream.length > 0) {
+          result.setResponseMimeType('application/octet-stream');
+          result.setReasonMessage('Market data');
+          serveMarket(upstream, result);
+          return result;
+        }
+        if (!/^(runtime\/)?[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(path)) {
+          return result;
+        }
+        let mime = 'application/octet-stream';
+        if (path.endsWith('.html')) { mime = 'text/html'; }
+        if (path.endsWith('.js')) { mime = 'application/javascript'; }
+        if (path.endsWith('.json')) { mime = 'application/json'; }
+        if (path.endsWith('.wav')) { mime = 'audio/wav'; }
+        if (path.endsWith('.wasm')) { mime = 'application/wasm'; }
+        if (path.endsWith('.css')) { mime = 'text/css'; }
+        result.setResponseMimeType(mime);
+        if (mime.startsWith('text/') || mime === 'application/javascript' || mime === 'application/json') {
+          result.setResponseEncoding('UTF-8');
+        }
+        result.setResponseCode(200);
+        result.setReasonMessage('OK');
+        result.setResponseData($rawfile(path));
+        return result;
+      })
+      .width('100%').height('100%')
+    }
+  }
+}
