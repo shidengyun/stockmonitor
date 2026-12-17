@@ -103,6 +103,22 @@ class MobileTest(unittest.TestCase):
         self.assertFalse(any('京东方A' in a and '止损' in a for a in alerts), alerts)
         self.assertTrue(any('立讯精密' in a and '止损' in a for a in alerts), alerts)
 
+    def test_exit_popup_boundaries_freshness_and_reentry(self):
+        self.ns['signals']['002475'] = dict(code='002475', name='立讯精密', buy=30, sl=45, tp=60, signal='观望')
+        def exits(price, age=1):
+            result = self.tick({'002475': stamp(self.now, price, 50, age)})
+            return [x for x in result['priceAlerts'] if '止盈提醒' in x or '止损提醒' in x]
+        self.assertFalse(exits(60, 10))
+        self.assertIn('止盈价 60.00', exits(60)[0])
+        self.assertFalse(exits(61))
+        self.assertIn('止损价 45.00', exits(45)[0])
+        self.assertFalse(exits(44))
+        self.assertFalse(exits(50))
+        self.ns['NOTIFY_CACHE'].clear()  # 模拟冷却已结束
+        self.assertIn('止损价 45.00', exits(44)[0])
+        self.ns['is_trading_time'] = lambda: False
+        self.assertFalse(exits(61))
+
     def test_pct_alert_persisted_base_and_day_reset(self):
         self.ns['set_pct_state'](json.dumps({'day': '2026-12-17', 'base': {'600487': 40.0}, 'notified': {'600487': 0}}))
         quotes = {'600487': stamp(self.now, 42.5, 40.0), '002475': stamp(self.now, 47.0, 47.0)}

@@ -378,3 +378,50 @@ test('parseBackup: 非法输入给出错误，过滤无效条目', () => {
   assert.deepEqual(mixed.data.watch, [{code: '000725', name: '京东方A'}]);
   assert.deepEqual(mixed.data.targets, [{code: '600487', name: '600487', direction: 'up', price: 42}]);
 });
+
+test('截图只取持仓与成本，过滤港币、重复和无法匹配的股票', () => {
+  const row = (y, name, shares, cost) => [[.1,name],[.51,shares],[.71,cost]]
+    .map(([x,value])=>({x,y,h:.02,value}));
+  const header = row(.1,'市值','持仓/可用','成本/现价');
+  const names = [['000725','京东方Ａ'], ['688981','中芯国际']];
+  const records = [...header, ...row(.2,'京东方 A','2,000','7.846'), ...row(.22,'8680.00','1000','4.340'),
+    ...row(.3,'中芯国际','500','HK$56.804'), ...row(.4,'识别有误','100','1.50')];
+  const parsed = Core.readHoldingsImage(records,names);
+  assert.deepEqual(parsed.rows,[{code:'000725',name:'京东方A',shares:2000,cost:7.846,available:1000}]);
+  assert.deepEqual(parsed.skipped.map(r=>r.name),['中芯国际','识别有误']);
+  assert.equal(Core.readHoldingsImage([...records,...row(.5,'京东方A','200','7.00')],names).rows.length,0);
+  assert.throws(()=>Core.readHoldingsImage(records.slice(3),names),/表头/);
+});
+
+test('成交按当日可卖余额和实际费用入账，旧余额需重新核对', () => {
+  const day = '2026-12-17';
+  const initial = [{code:'600487',name:'亨通光电',shares:1000,cost:20,available:400,availableDay:day}];
+  const order = {day,code:'600487',action:'SELL',shares:250,price:25,fee:5};
+  const fill = Core.applyTrade(initial,order);
+  assert.equal(fill.row.available,150);
+  assert.equal(fill.realized,1245);
+  assert.equal(Core.applyTrade(fill.portfolio,order).ok,false);
+  assert.equal(Core.applyTrade(initial,{...order,day:'2026-12-18'}).ok,false);
+  const buy = Core.applyTrade(fill.portfolio,{...order,action:'BUY'});
+  assert.equal(buy.row.available,150);
+  assert.equal(buy.row.shares,1000);
+  assert.equal(buy.row.cost,21.255);
+  assert.equal(Core.applyTrade([], {...order,action:'BUY'}).row.available,0);
+  assert.equal(Core.applyTrade(initial,{...order,fee:-1}).ok,false);
+  assert.equal(Core.validateConfig({portfolio:fill.portfolio,grid:{}}).config.portfolio[0].available,150);
+});
+
+test('盈亏按日初持仓、买卖差额与费用核对，计入清仓，标记缺失和不平', () => {
+  const day='2026-12-17', at=day+' 10:00:00';
+  const rows=[{code:'A',shares:110}];
+  const quotes={A:{stamp:at,price:12,previousClose:10},B:{stamp:at,price:21,previousClose:20}};
+  const fills=[{at,code:'A',shares:20,price:11,action:'BUY',fee:2},{at,code:'A',shares:10,price:13,action:'SELL',fee:1},
+    {at,code:'B',shares:50,price:22,action:'SELL',fee:4}];
+  const r=Core.dailyAttribution(day,rows,quotes,fills,{A:100,B:50});
+  assert.equal(r.total,323);
+  assert.deepEqual(r.rows.map(r=>r.pnl),[227,96]);
+  assert.equal(r.inferred,false);
+  assert.equal(Core.dailyAttribution(day,rows,quotes,fills).inferred,true);
+  assert.equal(Core.dailyAttribution(day,rows,quotes,fills,{A:101,B:50}).missing.length,1);
+  assert.equal(Core.dailyAttribution(day,rows,{},fills).rows.length,0);
+});

@@ -18,20 +18,23 @@
 </section>
 <section id="events" hidden><button id="permission">开启系统通知</button><button id="preview-alert">预览到价提醒</button><label class="sound-setting"><input type="checkbox" id="alert-sound"> 到价时播放提示音</label><audio id="alert-tone" preload="auto" src="price-alert.wav"></audio><p>交易时段保持应用在前台，每 60 秒检查一次行情；开启系统通知后，切到后台或锁屏时也会按阈值每 60 秒检查并提醒。</p><h2>自定义到价提醒</h2><div id="all-targets"></div><h2>触发记录</h2><div id="log"></div></section>
 <section id="trades" hidden>
-<h2>待确认网格提醒</h2><p>确认后按提醒方向与股数更新持仓股数和成本。</p><div id="pending-grid"></div>
-<h2>手动补录交易</h2>
+<h2>待确认网格提醒</h2><p>选择提醒后，按券商实际成交价、股数和费用记账。</p><div id="pending-grid"></div>
+<h2 id="trade-heading">补录今日实际成交</h2>
 <form id="trade-form" class="inline-form">
   <label>代码<input id="trade-code" inputmode="numeric" pattern="\d{6}" maxlength="6" required></label>
   <label>方向<select id="trade-action"><option value="BUY">买入</option><option value="SELL">卖出</option></select></label>
   <label>价格<input id="trade-price" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
   <label>股数<input id="trade-shares" type="number" inputmode="numeric" min="1" step="1" required></label>
+  <label>成交费用（元）<input id="trade-fee" type="number" min="0" step="0.01" value="0" required></label>
   <label>备注<input id="trade-note" placeholder="可选"></label>
-  <button>记入交易</button>
+  <button>记入交易</button><button id="cancel-grid-fill" type="button" hidden>取消核对</button>
 </form><p id="trade-feedback" role="status"></p>
 <h2>交易流水</h2><div id="trade-list"></div>
 </section>
 <section id="scan" hidden><h2>全 A 收盘扫描</h2><p>交易日 15:35 后，保持应用在前台即可自动扫描。先用报价预筛剔除停牌股，再分批拉取 K 线；中途退出后可继续。</p><button id="scanButton" disabled>开始扫描</button> <button id="export" hidden>导出 Excel</button><p id="progress"></p><div id="results"></div><h2>历史扫描</h2><div id="scan-history"></div></section>
 <section id="stats" hidden>
+<h2>A 股当日盈亏核对</h2><div id="daily-breakdown"></div>
+<label>券商同日 A 股盈亏（元）<input id="broker-pnl" type="number" step="0.01"></label><p id="broker-diff" role="status"></p>
 <h2>每日收盘摘要</h2><p id="stats-summary">暂无收盘快照</p>
 <canvas id="equity" aria-label="持仓市值走势"></canvas><p id="equity-status" role="status"></p>
 <p><button id="summary-now">生成今日收盘摘要</button></p>
@@ -40,6 +43,13 @@
 <section id="config" hidden>
 <h2>持仓与网格配置</h2><p>修改后点击“保存配置”生效；配置保存在本机，不会改动安装包内的默认配置。</p>
 <p id="config-feedback" role="status"></p>
+<button id="pick-holdings" type="button" disabled>从持仓截图导入</button>
+<p id="image-feedback" role="status"></p>
+<dialog id="image-preview" aria-labelledby="image-title"><h2 id="image-title">核对截图持仓</h2>
+<p>勾选要更新的股票，可直接修正持仓、可卖股数和成本。截图未包含的持仓会保留。</p>
+<label>截图日期<input id="image-day" type="date" required></label>
+<div id="image-rows"></div><p id="image-skipped"></p><p id="image-error" role="status"></p>
+<button type="button" id="apply-image">确认更新</button> <button type="button" id="cancel-image">取消</button></dialog>
 <div id="config-portfolio"></div>
 <form id="holding-form" class="inline-form">
   <label>代码<input id="holding-code" inputmode="numeric" pattern="\d{6}" maxlength="6" required placeholder="6 位代码"></label>

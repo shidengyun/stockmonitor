@@ -2,10 +2,30 @@ import { webview } from '@kit.ArkWeb';
 import { http } from '@kit.NetworkKit';
 
 import { picker, fileIo } from '@kit.CoreFileKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { image } from '@kit.ImageKit';
+import { textRecognition } from '@kit.CoreVisionKit';
 import { util } from '@kit.ArkTS';
 import { notificationManager } from '@kit.NotificationKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { common, wantAgent } from '@kit.AbilityKit';
+
+interface OcrBox {
+  value: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function ocrBox(value: string, points: Array<textRecognition.PixelPoint>, width: number, height: number): OcrBox {
+  const xs = points.map((p: textRecognition.PixelPoint) => p.x);
+  const ys = points.map((p: textRecognition.PixelPoint) => p.y);
+  const left = Math.min(...xs), right = Math.max(...xs);
+  const top = Math.min(...ys), bottom = Math.max(...ys);
+  return { value, x: (left + right) / (2 * width), y: (top + bottom) / (2 * height),
+    w: (right - left) / width, h: (bottom - top) / height };
+}
 
 interface GridRule {
   code: string;
@@ -258,6 +278,47 @@ class MonitorNotices {
     }
   }
 
+  async pickHoldingsImage(): Promise<string> {
+    const selection = await new photoAccessHelper.PhotoViewPicker().select({
+      MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE, maxSelectNumber: 1
+    });
+    if (!selection.photoUris.length) { return ''; }
+    const file = fileIo.openSync(selection.photoUris[0], fileIo.OpenMode.READ_ONLY);
+    try {
+      const source = image.createImageSource(file.fd);
+      try {
+        const info = await source.getImageInfo();
+        const scale = Math.min(1, 3600 / Math.max(info.size.width, info.size.height));
+        const width = Math.max(1, Math.round(info.size.width * scale));
+        const height = Math.max(1, Math.round(info.size.height * scale));
+        const pixels = await source.createPixelMap({ desiredSize: { width, height }, desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
+        try {
+          const result = await textRecognition.recognizeText({ pixelMap: pixels });
+          const boxes: OcrBox[] = [];
+          for (const block of result.blocks) {
+            for (const line of block.lines) {
+              const box = ocrBox(line.value, line.cornerPoints, width, height);
+              if (box.w > 0.23 && line.words.length > 1) {
+                for (const word of line.words) {
+                  boxes.push(ocrBox(word.value, word.cornerPoints, width, height));
+                }
+              } else {
+                boxes.push(box);
+              }
+            }
+          }
+          return JSON.stringify(boxes);
+        } finally {
+          await pixels.release();
+        }
+      } finally {
+        await source.release();
+      }
+    } finally {
+      fileIo.closeSync(file);
+    }
+  }
+
   async pickFile(): Promise<string> {
     try {
       const uris = await new picker.DocumentViewPicker().select({ maxSelectNumber: 1 });
@@ -312,6 +373,11 @@ class MonitorNotices {
     } catch (e) {
       // 忽略无法解析的规则
     }
+  }
+
+  monitorStatus(): string {
+    return JSON.stringify({ day: this.rules?.day || '', tradingDay: this.rules?.tradingDay || false,
+      running: this.taskRunning, codes: this.rules?.signals.filter((r: SignalRule) => r.holding).map((r: SignalRule) => r.code) || [] });
   }
 
   drainReports(): string {
@@ -389,7 +455,7 @@ class MonitorNotices {
     this.checking = true;
     try {
       const quotes = await this.fetchQuotes(unique);
-      if (quotes.size > 0) {
+      if (quotes.size > 0 && this.rules === rules) {
         this.evaluate(rules, quotes, now);
       }
     } finally {
@@ -408,7 +474,8 @@ class MonitorNotices {
         parsed = parseQuoteText(text);
       }
       parsed.forEach((q: QuoteItem, code: string) => {
-        out.set(code, q);
+        const age = Date.now() - Date.parse(q.stamp.replace(' ', 'T') + '+08:00');
+        if (age >= -90000 && age <= 300000 && q.stamp.substring(0,10) === cnDayOf(cnNow())) out.set(code, q);
       });
     }
     return out;
@@ -520,8 +587,8 @@ struct Index {
       .mediaPlayGestureAccess(false)
       .domStorageAccess(true)
       .javaScriptProxy({ object: this.notices, name: 'notices',
-        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports'],
-        controller: this.controller })
+        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports', 'monitorStatus'],
+        asyncMethodList: ['pickHoldingsImage'], controller: this.controller })
       .onInterceptRequest((event) => {
         const result = new WebResourceResponse();
         const url = event.request.getRequestUrl();

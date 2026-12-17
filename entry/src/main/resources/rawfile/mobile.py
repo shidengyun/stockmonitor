@@ -166,6 +166,11 @@ def check_and_notify(stocks, prices_map):
         signal = s.get("signal", "")
         holding = code in PORTFOLIO_CODES
         prec = price_precision(code)
+        # 离开触发区间后重新布防。30 分钟冷却仍由 should_notify 管理。
+        if holding and round(current, prec) > round(sl, prec):
+            PRICE_POS_CACHE.pop(f"{code}_止损_pos", None)
+        if holding and round(current, prec) < round(tp, prec):
+            PRICE_POS_CACHE.pop(f"{code}_止盈_pos", None)
         if holding and round(current, prec) <= round(sl, prec):
             found.append(("止损", code, name, current, sl, signal))
         if holding and round(current, prec) >= round(tp, prec):
@@ -215,14 +220,14 @@ def check_and_notify(stocks, prices_map):
             log(f"🔔 买入 → {code} {name} 现价={current_r:.2f} 目标={target_r:.2f} | {level_label}{signal_str}")
             notified.append(('买入', code, name, current_r, target_r, signal))
         else:
-            arrow = "↑" if current_r > target_r else "↓"
+            arrow = "=" if current_r == target_r else ("↑" if current_r > target_r else "↓")
             extra = ""
             if event == "买入" and current_r < target_r:
                 discount = (target_r - current_r) / target_r * 100
                 extra = f" | 低于买入价{discount:.1f}%"
             mac_notify(
                 title=f"⚠️ {tag} {code} {name}{signal_str}",
-                subtitle=f"现价 {current_r:.2f} {arrow} 目标 {target_r:.2f}{extra}",
+                subtitle=f"现价 {current_r:.2f} {arrow} {event}价 {target_r:.2f}{extra}",
                 message=f"{name} 现价 {current_r:.2f}，已触及{event}价 {target_r:.2f}{extra}",
                 event_type=event,
             )
@@ -340,7 +345,10 @@ def tick(data, now=None):
         prev_closes = {c: q.get('previousClose') for c, q in quotes.items()}
         for item in check_portfolio_pct_change(live, prev_closes, today):
             alerts.append(item['name'] + ' · ' + item['direction'] + ' ' + item['level_label'])
-    return json.dumps(dict(portfolio=portfolio, state=GRID_STATUS, alerts=alerts, priceAlerts=price_alerts,
+    previous = now.date() - dt.timedelta(days=1)
+    while previous.weekday() >= 5 or is_holiday(previous):
+        previous -= dt.timedelta(days=1)
+    return json.dumps(dict(previousDay=previous.isoformat(), portfolio=portfolio, state=GRID_STATUS, alerts=alerts, priceAlerts=price_alerts,
                            gridEvents=grid_events, watch=watch, pctState=PCT_STATE,
                            warnings=_calendar_warnings(now.date()),
                            liveCodes=[c for c in quotes if active and code_to_sina(c) in live], active=active),

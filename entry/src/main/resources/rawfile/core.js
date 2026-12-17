@@ -108,16 +108,23 @@
     return roundTo(basePrice * (1 + gridNum * stepPct / 100), gridPrecision(code));
   }
 
+  function sellableShares(row, day) {
+    return row && row.availableDay === day && Number.isInteger(row.available) ? row.available : null;
+  }
+
   function applyTrade(portfolio, trade) {
     const list = (Array.isArray(portfolio) ? portfolio : []).map(r => ({...r}));
     const code = String(trade?.code || '').trim();
     const action = String(trade?.action || '').toUpperCase();
     const price = Number(trade?.price), shares = Number(trade?.shares);
+    const fee = Number(trade?.fee ?? 0);
+    if (!Number.isFinite(fee) || fee < 0) return {ok:false, error:'成交费用必须是非负数'};
     if (!/^\d{6}$/.test(code)) return {ok: false, error: '股票代码必须是 6 位数字'};
     if (action !== 'BUY' && action !== 'SELL') return {ok: false, error: '交易方向无效'};
-    if (!(price > 0)) return {ok: false, error: '成交价必须大于 0'};
-    if (!Number.isInteger(shares) || shares <= 0) return {ok: false, error: '成交股数必须是正整数'};
+    if (!Number.isFinite(price) || price <= 0) return {ok: false, error: '成交价必须大于 0'};
+    if (!Number.isSafeInteger(shares) || shares <= 0) return {ok: false, error: '成交股数必须是正整数'};
     let row = list.find(r => r.code === code);
+    const available = sellableShares(row, trade.day);
     if (action === 'BUY') {
       if (!row) {
         row = {code, name: String(trade.name || code), shares: 0, cost: price};
@@ -126,13 +133,17 @@
       const oldShares = Number(row.shares) || 0;
       const oldCost = Number(row.cost) || 0;
       const newShares = oldShares + shares;
-      row.cost = roundTo((oldCost * oldShares + price * shares) / newShares, 4);
+      row.cost = roundTo((oldCost * oldShares + price * shares + fee) / newShares, 4);
+      if (trade.day && !oldShares) Object.assign(row,{available:0,availableDay:trade.day});
       row.shares = newShares;
       return {ok: true, portfolio: list, realized: 0, row};
     }
     if (!row) return {ok: false, error: '未找到持仓 ' + code};
     if (shares > row.shares) return {ok: false, error: '卖出数量 ' + shares + ' 超过持仓 ' + row.shares};
-    const realized = roundTo((price - row.cost) * shares, 2);
+    if (trade.day && available === null) return {ok:false,error:'请先在配置中核对今日可卖股数'};
+    if (available !== null && shares > available) return {ok:false,error:'卖出数量超过可卖股数 '+available};
+    if (available !== null) row.available -= shares;
+    const realized = roundTo((price - row.cost) * shares - fee, 2);
     row.shares -= shares;
     return {ok: true, portfolio: list, realized, row};
   }
@@ -164,7 +175,13 @@
         if (!Number.isInteger(shares) || shares < 0) errors.push(label + ' 股数必须是非负整数');
         if (!(cost > 0)) errors.push(label + ' 成本必须大于 0');
         if (/^\d{6}$/.test(code) && name && Number.isInteger(shares) && shares >= 0 && cost > 0) {
-          portfolio.push({code, name, shares, cost});
+          const holding = {code, name, shares, cost};
+          if (row.available != null) {
+            if (!Number.isSafeInteger(row.available) || row.available < 0 || row.available > shares ||
+                !/^\d{4}-\d{2}-\d{2}$/.test(row.availableDay)) errors.push(label+' 可卖股数或核对日期无效');
+            else Object.assign(holding,{available:row.available,availableDay:row.availableDay});
+          }
+          portfolio.push(holding);
         }
       });
     }
@@ -256,15 +273,39 @@
       signals};
   }
 
-  function computeSnapshot({day, portfolio, quotes, state, events, scanner, watch}) {
-    if (!portfolio || !Array.isArray(portfolio.stocks)) return null;
-    let dayPnl = 0;
-    for (const row of portfolio.stocks) {
-      const q = quotes?.[row.code];
-      if (q && q.stamp && q.stamp.startsWith(day) && q.previousClose > 0) {
-        dayPnl += (q.price - q.previousClose) * row.shares;
-      }
+  function dailyAttribution(day, holdings, quotes, trades = [], opening) {
+    const positions = new Map(holdings.map(r => [r.code, r.shares]));
+    const byCode = new Map();
+    for (const t of trades) {
+      if (!String(t.at).startsWith(day) || !['BUY','SELL'].includes(t.action)) continue;
+      if (!byCode.has(t.code)) byCode.set(t.code, []);
+      byCode.get(t.code).push(t);
     }
+    const rows = [], missing = [];
+    for (const code of new Set([...positions.keys(), ...byCode.keys(), ...Object.keys(opening || {})])) {
+      const shares = positions.get(code) || 0, fills = byCode.get(code) || [];
+      if (!shares && !fills.length && !opening?.[code]) continue;
+      const q = quotes?.[code];
+      const net = fills.reduce((n,t) => n + (t.action === 'BUY' ? t.shares : -t.shares), 0);
+      const start = opening ? (opening[code] || 0) : shares - net;
+      if (start < 0 || start + net !== shares) { missing.push(code+' 持仓与流水不符'); continue; }
+      if (!q?.stamp?.startsWith(day) || !(q.previousClose > 0 && q.price > 0)) {
+        missing.push(code+' 缺当日报价'); continue;
+      }
+      const carry = start * (q.price-q.previousClose);
+      let intraday = 0, fees = 0;
+      for (const t of fills) {
+        intraday += (t.action === 'BUY' ? 1 : -1) * t.shares * (q.price-t.price);
+        fees += Number(t.fee || 0);
+      }
+      rows.push({code,start,carry,intraday,fees,pnl:carry+intraday-fees});
+    }
+    return {rows,missing,inferred:!opening,total:roundTo(rows.reduce((n,r)=>n+r.pnl,0),2)};
+  }
+
+  function computeSnapshot({day, portfolio, quotes, state, events, scanner, watch, trades, opening}) {
+    if (!portfolio || !Array.isArray(portfolio.stocks)) return null;
+    const daily = dailyAttribution(day,portfolio.stocks,quotes,trades,opening);
     let gridProfit = 0;
     for (const s of Object.values(state || {})) gridProfit += Number(s?.total_profit) || 0;
     return {
@@ -273,7 +314,8 @@
       total_cost: portfolio.total_cost,
       total_profit: portfolio.total_profit,
       total_profit_pct: portfolio.total_profit_pct,
-      day_pnl: roundTo(dayPnl, 2),
+      day_pnl: daily.rows.length ? daily.total : null,
+      daily, closingShares:Object.fromEntries(portfolio.stocks.map(r=>[r.code,r.shares])),
       grid_profit: roundTo(gridProfit, 2),
       alerts: (events || []).filter(e => String(e.at || '').startsWith(day)).length,
       scan_picks: scanner && scanner.day === day && Array.isArray(scanner.picks) ? scanner.picks.length : 0,
@@ -296,7 +338,7 @@
   function summaryText(s) {
     return String(s.day).slice(5) + ' 收盘：持仓市值 ' + fmtMoney(s.total_value) + ' 元，盈亏 ' +
       signedMoney(s.total_profit) + ' 元（' + signedMoney(s.total_profit_pct) + '%），当日 ' +
-      signedMoney(s.day_pnl) + ' 元；网格累计 ' + signedMoney(s.grid_profit) + ' 元；今日提醒 ' +
+      (s.day_pnl == null ? '待核对' : signedMoney(s.day_pnl) + ' 元') + (s.daily?.missing.length ? '（部分）' : '') + '；网格累计 ' + signedMoney(s.grid_profit) + ' 元；今日提醒 ' +
       s.alerts + ' 条；扫描命中 ' + s.scan_picks + ' 只。';
   }
 
@@ -377,7 +419,7 @@
     const s = state || {};
     const backup = {app: 'stock-monitor', version: 1, exported_at: Date.now()};
     for (const key of ['configOverride', 'watch', 'targets', 'trades', 'snapshots', 'scanHistory',
-      'pendingGrid', 'state', 'pctState', 'events', 'scanner']) {
+      'pendingGrid', 'state', 'pctState', 'events', 'brokerTotals', 'scanner']) {
       if (s[key] !== undefined && s[key] !== null) backup[key] = s[key];
     }
     return backup;
@@ -391,7 +433,7 @@
       return {ok: false, errors: ['备份文件格式错误'], data: null};
     }
     const known = ['configOverride', 'config', 'watch', 'targets', 'trades', 'snapshots', 'scanHistory',
-      'pendingGrid', 'state', 'pctState', 'events', 'scanner', 'portfolio', 'grid'];
+      'pendingGrid', 'state', 'pctState', 'events', 'brokerTotals', 'scanner', 'portfolio', 'grid'];
     if (!known.some(k => k in obj)) return {ok: false, errors: ['备份文件缺少可识别的字段'], data: null};
     const data = {};
     const cfgRaw = obj.configOverride !== undefined ? obj.configOverride : (obj.config !== undefined ? obj.config : null);
@@ -420,6 +462,11 @@
         else errors.push(key + ' 字段格式错误，应为数组');
       }
     }
+    if (obj.brokerTotals !== undefined) {
+      if (obj.brokerTotals && typeof obj.brokerTotals === 'object' && !Array.isArray(obj.brokerTotals) &&
+          Object.entries(obj.brokerTotals).every(([day,v])=>/^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(v))) data.brokerTotals = obj.brokerTotals;
+      else errors.push('券商盈亏记录无效');
+    }
     for (const key of ['state', 'pctState', 'scanner']) {
       if (obj[key] !== undefined) {
         if (obj[key] && typeof obj[key] === 'object' && !Array.isArray(obj[key])) data[key] = obj[key];
@@ -429,7 +476,68 @@
     return {ok: errors.length === 0, errors, data};
   }
 
-  const StockCore = {roundTo, symbol, chunk, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
+  // 平安证券双行表格：名称、持仓、成本在第一行，市值、可用、现价在第二行。
+  function readHoldingsImage(boxes, universe) {
+    const clean = value => String(value).normalize('NFKC').replace(/\s/g, '').toUpperCase();
+    const lines = [];
+    for (const box of boxes.filter(b => b.value && b.h > 0 && Number.isFinite(b.y)).sort((a,b) => a.y-b.y)) {
+      const last = lines[lines.length-1];
+      if (last && box.y-last.y < Math.min(box.h, last.h)*0.55) last.cells.push(box);
+      else lines.push({y:box.y, h:box.h, cells:[box]});
+    }
+    lines.forEach(line => line.cells.sort((a,b) => a.x-b.x));
+    const header = lines.find(line => {
+      const text = clean(line.cells.map(b=>b.value).join(''));
+      return text.includes('持仓/可用') && text.includes('成本/现价');
+    });
+    const headerCell = label => header?.cells.find(b=>clean(b.value).includes(label));
+    const name = headerCell('市值'), shares = headerCell('持仓'), cost = headerCell('成本');
+    if (!name || !shares || !cost || !(name.x < shares.x && shares.x < cost.x))
+      throw Error('未识别到表头，请选择含「市值、持仓/可用、成本/现价」的完整持仓截图。');
+
+    const names = new Map();
+    for (const [code, label] of universe) {
+      const key = clean(label);
+      if (/^\d{6}$/.test(code)) names.set(key, names.has(key) && names.get(key) !== code ? null : code);
+    }
+    const rows = [], skipped = [];
+    const gap = cost.x - shares.x;
+    for (let i=lines.indexOf(header)+1; i<lines.length; i++) {
+      const line = lines[i];
+      const cells = line.cells;
+      const cell = (x, margin) => clean(cells.filter(b=>Math.abs(b.x-x)<margin).map(b=>b.value).join(''));
+      const label = cell(name.x, gap*0.54);
+      if (!/[\u3400-\u9fff]/.test(label)) continue;
+      const quantity = cell(shares.x, gap*0.49).replace(/,/g,'');
+      const basis = cell(cost.x, gap*0.49).replace(/,/g,'');
+      if (!quantity && !basis && !names.has(label)) continue;
+      const code = names.get(label);
+      const text = clean(cells.map(b=>b.value).join(''));
+      let reason = '';
+      if (/(HK\$?|港元|港币|沪港|深港|\$)/.test(text)) reason = '港股，暂不支持';
+      else if (!code) reason = '未唯一匹配 A 股代码';
+      else if (!/^\d+$/.test(quantity) || !Number.isSafeInteger(Number(quantity)) ||
+               !/^\d+(?:\.\d+)?$/.test(basis) || Number(basis)<=0) reason = '股数或成本需手动核对';
+      if (reason) skipped.push({name:label,reason});
+      else {
+        const row = {code,name:label,shares:Number(quantity),cost:Number(basis)};
+        const next = lines[i+1];
+        if (next && next.y-line.y < 2.2*line.h) {
+          const below = x => clean(next.cells.filter(b=>Math.abs(b.x-x)<gap*0.49).map(b=>b.value).join('')).replace(/,/g,'');
+          const available = below(shares.x);
+          if (/^\d+(?:\.\d+)?$/.test(below(name.x)) && /^\d+$/.test(available) && Number(available)<=row.shares)
+            row.available = Number(available);
+        }
+        rows.push(row);
+      }
+    }
+    const counts = new Map();
+    for (const r of rows) counts.set(r.code,(counts.get(r.code)||0)+1);
+    for (const [code,n] of counts) if (n>1) skipped.push({name:code,reason:'截图有重复记录'});
+    return {rows:rows.filter(r=>counts.get(r.code)===1), skipped};
+  }
+
+  const StockCore = {sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
     gridPrice, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
     fmtMoney, signedMoney, summaryText, scanDiff, mergePendingGrid, addWatch, removeWatch, upsertSnapshot,
     recordScanHistory, buildBackup, parseBackup};

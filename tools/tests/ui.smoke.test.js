@@ -14,9 +14,10 @@ function makeElement(id) {
     open: false, dataset: {}, style: {}, selectedIndex: 0, clientWidth: 320, clientHeight: 170,
     classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
     children: [],
-    addEventListener() {}, removeEventListener() {},
+    addEventListener() {}, removeEventListener() {}, focus() {}, reset() {},
     querySelector() { return makeElement('q'); },
     querySelectorAll() { return []; },
+    append(t) { this.textContent+=t; },
     appendChild(child) { this.children.push(child); return child; },
     replaceChildren() { this.children = []; },
     showModal() { this.open = true; },
@@ -64,7 +65,7 @@ test('app.js 启动与渲染冒烟', async () => {
       removeItem: k => store.delete(k)
     },
     document: {
-      getElementById: listed,
+      getElementById: listed, createElement: makeElement,
       querySelectorAll: () => [],
       addEventListener() {},
       dispatchEvent() {}
@@ -94,7 +95,7 @@ test('app.js 启动与渲染冒烟', async () => {
   assert.match(listed('position-list').innerHTML, /模拟网格累计收益 800\.00/);
   assert.match(listed('watch-list').innerHTML, /京东方A/);
   assert.match(listed('watch-list').innerHTML, /观望/);
-  assert.match(listed('pending-grid').innerHTML, /确认为已成交/);
+  assert.match(listed('pending-grid').innerHTML, /核对实际成交/);
   assert.match(listed('trade-list').innerHTML, /立讯精密/);
   assert.match(listed('stats-summary').textContent, /12-17 收盘/);
   assert.match(listed('snapshot-list').innerHTML, /12-16/);
@@ -104,4 +105,80 @@ test('app.js 启动与渲染冒烟', async () => {
   assert.equal(listed('value').textContent, '200,000.00');
   assert.equal(typeof context.StockApp.toggleWatch, 'function');
   assert.equal(context.StockApp.isWatched('000725'), true);
+
+  const cell = (x,y,value) => ({x,y,value,h:.02});
+  context.notices = {pickHoldingsImage: async () => JSON.stringify([
+    cell(.1,.1,'市值'), cell(.5,.1,'持仓/可用'), cell(.7,.1,'成本/现价'),
+    cell(.1,.2,'立讯精密'), cell(.5,.2,'125'), cell(.7,.2,'23.456')
+  ])};
+  await listed('pick-holdings').onclick();
+  assert.equal(listed('image-preview').open, true);
+  assert.match(listed('image-rows').innerHTML, /23.456/);
+  listed('cancel-image').onclick();
+  assert.equal(store.has('config-override'), false);
+  const formRow = (code,name,shares,cost) => ({
+    dataset:{code}, querySelector:selector=>({value:String({name,shares,cost,available:''}[selector.match(/"(.+)"/)[1]])})
+  });
+  context.document.querySelectorAll = selector=>selector.startsWith('#config-portfolio') ?
+    [formRow('002475','立讯精密',100,20),formRow('600487','亨通光电',200,30)] : [];
+  await listed('pick-holdings').onclick();
+  listed('image-rows').querySelectorAll = ()=>[{dataset:{importCode:'002475'},
+    querySelector:selector=>({'[data-select]':{checked:true},'[data-shares]':{valueAsNumber:120},
+      '[data-cost]':{valueAsNumber:23.456},'[data-available]':{value:''}}[selector])}];
+  await listed('apply-image').onclick();
+  assert.equal(listed('image-preview').open,false);
+  assert.deepEqual(JSON.parse(store.get('config-override')).portfolio,[
+    {code:'002475',name:'立讯精密',shares:120,cost:23.456},
+    {code:'600487',name:'亨通光电',shares:200,cost:30}
+  ]);
+
+  listed('alert-sound').checked=false;
+  listed('preview-alert').onclick();
+  assert.equal(listed('price-alert').open,true);
+  assert.match(listed('price-alert-title').textContent,/止损、止盈提醒预览/);
+  listed('dismiss-alert').onclick();
+  let reports = [{at:'2026-12-17 10:00:00',text:'立讯精密 002475 · 止损提醒：现价 45.00 元，止损价 45.00 元'}];
+  context.notices.drainReports = () => JSON.stringify(reports.splice(0));
+  await context.StockApp.refresh();
+  assert.equal(listed('price-alert-title').textContent,'持仓止损提醒');
+  assert.match(listed('price-alert-list').children[0].textContent,/45.00 元/);
+  listed('dismiss-alert').onclick();
+  await context.StockApp.refresh();
+  assert.equal(listed('price-alert').open,false);
+
+  // 走前台行情刷新入口，验证策略结果会在当前页面直接弹出。
+  context.Event = class { constructor(type) { this.type=type; } };
+  vm.runInContext(`
+    levels = new Set(config.portfolio.map(r=>r.code)); levelsDay=cnDay();
+    watch = [];
+    const originalRequest = request;
+    request = async path => path==='config.json' ? originalRequest(path) : '';
+    parseQuotes = () => ({'002475':{price:60,previousClose:55,stamp:cnDay()+' 10:00:00'}});
+    engine.tick = () => JSON.stringify({portfolio:{stocks:[],total_value:0,total_profit:0,total_profit_pct:0},
+      alerts:['⚠️ 止盈提醒 002475 立讯精密 · 现价 60.00 = 止盈价 60.00'],
+      priceAlerts:['⚠️ 止盈提醒 002475 立讯精密 · 现价 60.00 = 止盈价 60.00'],state:{},active:true});
+  `, context);
+  context.notices.publish = ()=>{};
+  context.notices.setRules = ()=>{};
+  await context.StockApp.refresh();
+  assert.equal(listed('price-alert').open,true);
+  assert.equal(listed('price-alert-title').textContent,'持仓止盈提醒');
+  assert.match(listed('price-alert-list').children[0].textContent,/002475.*60.00/);
+  listed('dismiss-alert').onclick();
+
+  const trigger = {dataset:{confirmGrid:'g1'}};
+  await listed('pending-grid').onclick({target:{closest:q=>q==='[data-confirm-grid]' ? trigger : null}});
+  assert.equal(listed('trade-price').value,48.53);
+  assert.equal(listed('trade-shares').value,200);
+  vm.runInContext("configOverride.portfolio[0].available=100; configOverride.portfolio[0].availableDay=cnDay()",context);
+  listed('trade-shares').valueAsNumber=101; listed('trade-price').valueAsNumber=48.70; listed('trade-fee').valueAsNumber=5;
+  await listed('trade-form').onsubmit({preventDefault(){}});
+  assert.match(listed('trade-feedback').textContent,/超过可卖/);
+  listed('trade-shares').valueAsNumber=80;
+  await listed('trade-form').onsubmit({preventDefault(){}});
+  const latest=JSON.parse(store.get('trades'))[0];
+  assert.equal(latest.price,48.70); assert.equal(latest.shares,80); assert.equal(latest.fee,5);
+  assert.equal(latest.signalPrice,48.53); assert.equal(latest.gridId,'g1');
+  assert.equal(JSON.parse(store.get('config-override')).portfolio[0].available,20);
+  assert.deepEqual(JSON.parse(store.get('pending-grid')),[]);
 });
