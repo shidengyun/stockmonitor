@@ -11,6 +11,14 @@
     {
       "name": "EntryAbility_label",
       "value": "持仓监控"
+    },
+    {
+      "name": "widget_display_name",
+      "value": "Stock Monitor"
+    },
+    {
+      "name": "widget_desc",
+      "value": "Shows portfolio value, P&L and pending grid orders"
     }
   ]
 }

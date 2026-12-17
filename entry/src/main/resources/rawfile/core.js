@@ -215,14 +215,34 @@
       if (!Array.isArray(cfg.halfDays)) errors.push('半日市日期格式错误');
       else halfDays = cfg.halfDays.map(d => String(d)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d));
     }
-    return {ok: errors.length === 0, errors, config: {portfolio, grid, halfDays}};
+    const calendar = {holidays: [], workdays: []};
+    if (cfg.calendar != null) {
+      if (typeof cfg.calendar !== 'object' || Array.isArray(cfg.calendar)) {
+        errors.push('交易日历格式错误');
+      } else {
+        for (const key of ['holidays', 'workdays']) {
+          const list = cfg.calendar[key];
+          if (list == null) continue;
+          if (!Array.isArray(list)) { errors.push('交易日历格式错误'); continue; }
+          for (const d of list) {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(String(d))) calendar[key].push(String(d));
+            else errors.push('交易日历日期格式错误：' + String(d));
+          }
+        }
+      }
+    }
+    const config = {portfolio, grid, halfDays};
+    if (cfg.calendar != null) config.calendar = calendar;
+    return {ok: errors.length === 0, errors, config};
   }
 
   function mergeConfig(base, override) {
     const cfg = {
       portfolio: Array.isArray(base?.portfolio) ? base.portfolio : [],
       grid: base?.grid && typeof base.grid === 'object' && !Array.isArray(base.grid) ? base.grid : {},
-      halfDays: Array.isArray(base?.halfDays) ? base.halfDays : []
+      halfDays: Array.isArray(base?.halfDays) ? base.halfDays : [],
+      calendar: base?.calendar && typeof base.calendar === 'object' && !Array.isArray(base.calendar)
+        ? base.calendar : {holidays: [], workdays: []}
     };
     if (base && base.state) cfg.state = base.state;
     if (override && typeof override === 'object' && Array.isArray(override.portfolio) &&
@@ -230,21 +250,63 @@
       cfg.portfolio = override.portfolio;
       cfg.grid = override.grid;
       cfg.halfDays = Array.isArray(override.halfDays) ? override.halfDays : cfg.halfDays;
+      if (override.calendar && typeof override.calendar === 'object' && !Array.isArray(override.calendar)) {
+        cfg.calendar = {holidays: Array.isArray(override.calendar.holidays) ? override.calendar.holidays : [],
+          workdays: Array.isArray(override.calendar.workdays) ? override.calendar.workdays : []};
+      }
     }
     return cfg;
   }
 
-  function evaluateTargets(targets, quotes, liveCodes) {
+  function evaluateTargets(targets, quotes, liveCodes, options) {
+    const opts = options || {};
+    const day = opts.day || '';
+    const prev = opts.state && typeof opts.state === 'object' ? opts.state : {};
+    const state = {};
     const messages = [], pending = [];
     for (const t of targets || []) {
+      if (!t) continue;
+      if (t.expires && day && day > t.expires) {
+        if (prev[t.code + '-' + t.direction]) state[t.code + '-' + t.direction] = prev[t.code + '-' + t.direction];
+        continue;
+      }
+      const key = t.code + '-' + t.direction;
       const price = quotes[t.code]?.price;
-      const reached = liveCodes.includes(t.code) && (t.direction === 'up' ? price >= t.price : price <= t.price);
+      const live = liveCodes.includes(t.code) && Number.isFinite(price) && price > 0;
+      if (t.direction === 'trail') {
+        const pct = Number(t.pct);
+        if (!(pct > 0)) { pending.push(t); continue; }
+        let peak = prev[key]?.peak;
+        if (live && price >= t.price) peak = Math.max(Number(peak) || 0, price);
+        if (peak !== undefined && peak > 0) {
+          state[key] = {peak};
+          if (live && price <= peak * (1 - pct / 100)) {
+            messages.push(t.name + ' ' + t.code + ' · 回落止盈：现价 ' + price + ' 元，较高点 ' + peak +
+              ' 元回撤 ' + (((peak - price) / peak) * 100).toFixed(1) + '%（阈值 ' + pct + '%）');
+            delete state[key];
+            continue;
+          }
+        } else if (prev[key]) state[key] = prev[key];
+        pending.push(t);
+        continue;
+      }
+      const reached = live && (t.direction === 'up' ? price >= t.price : price <= t.price);
+      if (t.repeat) {
+        const lastDay = prev[key]?.triggeredDay;
+        if (reached && lastDay !== day) {
+          messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + ' 元，' +
+            (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + ' 元');
+          state[key] = {triggeredDay: day};
+        } else if (lastDay) state[key] = {triggeredDay: lastDay};
+        pending.push(t);
+        continue;
+      }
       if (reached) {
         messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + ' 元，' +
           (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + ' 元');
       } else pending.push(t);
     }
-    return {messages, pending};
+    return {messages, pending, state};
   }
 
   function buildRules({tick, config, targets, tradingDay, day}) {
@@ -269,7 +331,9 @@
       }
     }
     return {day, tradingDay: !!tradingDay, grid,
-      targets: (targets || []).map(t => ({code: t.code, name: t.name, direction: t.direction, price: t.price})),
+      targets: (targets || []).filter(t => (t.direction === 'up' || t.direction === 'down') && !t.repeat &&
+        !(t.expires && day && day > t.expires))
+        .map(t => ({code: t.code, name: t.name, direction: t.direction, price: t.price})),
       signals};
   }
 
@@ -537,7 +601,320 @@
     return {rows:rows.filter(r=>counts.get(r.code)===1), skipped};
   }
 
-  const StockCore = {sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
+  function searchStocks(pool, query, limit) {
+    const max = limit || 8;
+    const q = String(query || '').normalize('NFKC').trim().toUpperCase();
+    if (!q || !Array.isArray(pool)) return [];
+    const byCode = [], byName = [];
+    for (const item of pool) {
+      if (!Array.isArray(item)) continue;
+      const code = String(item[0] || ''), name = String(item[1] || '').normalize('NFKC').toUpperCase();
+      if (!/^\d{6}$/.test(code)) continue;
+      if (code.startsWith(q)) byCode.push({code, name: item[1]});
+      else if (name.includes(q) || code.includes(q)) byName.push({code, name: item[1]});
+    }
+    return [...byCode, ...byName].slice(0, max);
+  }
+
+  function calcIndicators(bars) {
+    const list = Array.isArray(bars) ? bars : [];
+    const n = list.length;
+    const closes = list.map(b => Number(b.close));
+    const ema = (values, period) => {
+      const out = new Array(values.length).fill(null);
+      const k = 2 / (period + 1);
+      let prev = null;
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i];
+        if (!Number.isFinite(v)) continue;
+        prev = prev === null ? v : v * k + prev * (1 - k);
+        out[i] = prev;
+      }
+      return out;
+    };
+    const ema12 = ema(closes, 12), ema26 = ema(closes, 26);
+    const dif = closes.map((_, i) => ema12[i] !== null && ema26[i] !== null ? ema12[i] - ema26[i] : null);
+    const dea = ema(dif.map(v => v === null ? NaN : v), 9);
+    const out = [];
+    let kVal = 50, dVal = 50, avgGain6 = null, avgLoss6 = null, avgGain12 = null, avgLoss12 = null;
+    const prevCloses = [];
+    for (let i = 0; i < n; i++) {
+      const row = {day: list[i].day};
+      const sum = (period) => {
+        if (i < period - 1) return null;
+        let s = 0;
+        for (let j = i - period + 1; j <= i; j++) s += closes[j];
+        return s / period;
+      };
+      row.ma5 = sum(5);
+      row.ma20 = sum(20);
+      if (i >= 19) {
+        let s = 0;
+        for (let j = i - 19; j <= i; j++) s += closes[j];
+        const mid = s / 20;
+        let variance = 0;
+        for (let j = i - 19; j <= i; j++) variance += (closes[j] - mid) ** 2;
+        const std = Math.sqrt(variance / 20);
+        row.bollMid = mid;
+        row.bollUpper = mid + 2 * std;
+        row.bollLower = mid - 2 * std;
+      } else { row.bollMid = row.bollUpper = row.bollLower = null; }
+      row.dif = dif[i];
+      row.dea = dea[i];
+      row.hist = dif[i] !== null && dea[i] !== null ? 2 * (dif[i] - dea[i]) : null;
+      if (i >= 8) {
+        let hh = -Infinity, ll = Infinity;
+        for (let j = i - 8; j <= i; j++) {
+          hh = Math.max(hh, Number(list[j].high));
+          ll = Math.min(ll, Number(list[j].low));
+        }
+        const rsv = hh > ll ? (closes[i] - ll) / (hh - ll) * 100 : 50;
+        kVal = kVal * 2 / 3 + rsv / 3;
+        dVal = dVal * 2 / 3 + kVal / 3;
+        row.k = kVal; row.d = dVal; row.j = 3 * kVal - 2 * dVal;
+      } else { row.k = row.d = row.j = null; }
+      if (i > 0) {
+        const change = closes[i] - closes[i - 1];
+        const gain = Math.max(change, 0), loss = Math.max(-change, 0);
+        const step = (ag, al, period) => {
+          if (i === 1) return [gain, loss];
+          return [(ag * (period - 1) + gain) / period, (al * (period - 1) + loss) / period];
+        };
+        const [g6, l6] = step(avgGain6, avgLoss6, 6);
+        avgGain6 = g6; avgLoss6 = l6;
+        row.rsi6 = avgLoss6 === 0 ? (avgGain6 === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain6 / avgLoss6);
+        const [g12, l12] = step(avgGain12, avgLoss12, 12);
+        avgGain12 = g12; avgLoss12 = l12;
+        row.rsi12 = avgLoss12 === 0 ? (avgGain12 === 0 ? 50 : 100) : 100 - 100 / (1 + avgGain12 / avgLoss12);
+      } else { row.rsi6 = null; row.rsi12 = null; }
+      out.push(row);
+    }
+    return out;
+  }
+
+  function evaluateScanPicks(history, barsByCode) {
+    const picks = [];
+    const horizons = [1, 3, 5, 10, 20];
+    for (const entry of Array.isArray(history) ? history : []) {
+      if (!entry || !entry.day) continue;
+      for (const pick of entry.picks || []) {
+        if (!pick || !/^\d{6}$/.test(String(pick.code || ''))) continue;
+        const bars = (barsByCode?.[pick.code] || []).filter(b => b && b.day > entry.day).sort((a, b) => String(a.day).localeCompare(String(b.day)));
+        const row = {code: String(pick.code), name: pick.name || pick.code, entryDay: entry.day,
+          buy_price: pick.buy_price, stop_loss: pick.stop_loss, take_profit: pick.take_profit,
+          outcome: 'nodata', exitDay: null, retPct: null, maxFavorablePct: null, horizons: {}};
+        if (!bars.length || !(Number(pick.buy_price) > 0)) { picks.push(row); continue; }
+        const buy = Number(pick.buy_price), sl = Number(pick.stop_loss), tp = Number(pick.take_profit);
+        let maxHigh = -Infinity, exit = null;
+        for (const b of bars) {
+          maxHigh = Math.max(maxHigh, Number(b.high));
+          if (tp > 0 && Number(b.high) >= tp) { exit = {outcome: 'target', day: b.day, price: tp}; break; }
+          if (sl > 0 && Number(b.low) <= sl) { exit = {outcome: 'stop', day: b.day, price: sl}; break; }
+        }
+        row.maxFavorablePct = roundTo((maxHigh / buy - 1) * 100, 2);
+        horizons.forEach((h, i) => {
+          const bar = bars[h - 1];
+          if (bar && Number(bar.close) > 0) row.horizons[String(h)] = roundTo((Number(bar.close) / buy - 1) * 100, 2);
+        });
+        if (exit) {
+          row.outcome = exit.outcome; row.exitDay = exit.day;
+          row.retPct = roundTo((exit.price / buy - 1) * 100, 2);
+        } else {
+          row.outcome = 'open';
+          row.retPct = roundTo((Number(bars[bars.length - 1].close) / buy - 1) * 100, 2);
+        }
+        picks.push(row);
+      }
+    }
+    const closed = picks.filter(p => p.outcome === 'target' || p.outcome === 'stop');
+    const targets = picks.filter(p => p.outcome === 'target').length;
+    const stops = picks.filter(p => p.outcome === 'stop').length;
+    const avg = arr => arr.length ? roundTo(arr.reduce((s, v) => s + v, 0) / arr.length, 2) : null;
+    return {picks, stats: {
+      total: picks.length, closed: closed.length, targets, stops,
+      open: picks.filter(p => p.outcome === 'open').length,
+      nodata: picks.filter(p => p.outcome === 'nodata').length,
+      winRate: closed.length ? roundTo(targets / closed.length, 4) : 0,
+      avgClosedRet: avg(closed.filter(p => p.retPct !== null).map(p => p.retPct)),
+      avgHorizon: Object.fromEntries(horizons.map(h => [String(h), avg(picks.map(p => p.horizons[String(h)]).filter(v => v !== undefined))]))
+    }};
+  }
+
+  function briefText(kind, data) {
+    const d = data || {};
+    const pnl = d.dayPnl == null ? '待核对' : signedMoney(d.dayPnl) + ' 元';
+    if (kind === 'premarket') {
+      return '盘前：持仓市值 ' + fmtMoney(d.totalValue || 0) + ' 元，' + (d.watchCount || 0) + ' 只自选，' +
+        (d.pendingGrid || 0) + ' 条待确认网格。';
+    }
+    if (kind === 'noon') {
+      return '午盘：持仓市值 ' + fmtMoney(d.totalValue || 0) + ' 元，当日 ' + pnl + '，网格累计 ' +
+        signedMoney(d.gridProfit || 0) + ' 元，提醒 ' + (d.alerts || 0) + ' 条。';
+    }
+    if (kind === 'close') {
+      return '收盘：持仓市值 ' + fmtMoney(d.totalValue || 0) + ' 元，当日 ' + pnl + '，盈亏 ' +
+        signedMoney(d.totalProfit || 0) + ' 元，网格累计 ' + signedMoney(d.gridProfit || 0) + ' 元，扫描命中 ' +
+        (d.scanPicks || 0) + ' 只。';
+    }
+    return '持仓市值 ' + fmtMoney(d.totalValue || 0) + ' 元。';
+  }
+
+  function readTradesImage(boxes, universe) {
+    const clean = value => String(value).normalize('NFKC').replace(/\s/g, '').toUpperCase();
+    const lines = [];
+    for (const box of (Array.isArray(boxes) ? boxes : []).filter(b => b && b.value && b.h > 0 && Number.isFinite(b.y))
+      .sort((a, b) => a.y - b.y)) {
+      const last = lines[lines.length - 1];
+      if (last && box.y - last.y < Math.min(box.h, last.h) * 0.55) last.cells.push(box);
+      else lines.push({y: box.y, h: box.h, cells: [box]});
+    }
+    lines.forEach(line => line.cells.sort((a, b) => a.x - b.x));
+    const header = lines.find(line => {
+      const text = clean(line.cells.map(b => b.value).join(''));
+      return text.includes('证券名称') && (text.includes('买卖标志') || text.includes('操作') || text.includes('方向')) &&
+        text.includes('成交价格') && text.includes('成交数量');
+    });
+    const headerCell = labels => header ? header.cells.find(b => labels.some(l => clean(b.value).includes(l))) : null;
+    const nameCol = headerCell(['证券名称']), actionCol = headerCell(['买卖标志', '操作', '方向']);
+    const priceCol = headerCell(['成交价格']), sharesCol = headerCell(['成交数量']);
+    if (!header || !nameCol || !actionCol || !priceCol || !sharesCol) {
+      throw Error('未识别到表头，请选择包含「证券名称、买卖标志、成交价格、成交数量」的成交截图。');
+    }
+    const names = new Map();
+    for (const item of Array.isArray(universe) ? universe : []) {
+      if (!Array.isArray(item)) continue;
+      const code = String(item[0] || ''), key = clean(item[1] || '');
+      if (/^\d{6}$/.test(code) && key) names.set(key, names.has(key) && names.get(key) !== code ? null : code);
+    }
+    const xs = [nameCol.x, actionCol.x, priceCol.x, sharesCol.x].sort((a, b) => a - b);
+    const gaps = xs.slice(1).map((x, i) => x - xs[i]);
+    const tol = Math.min(...gaps) * 0.5;
+    const rows = [], skipped = [];
+    for (const line of lines.slice(lines.indexOf(header) + 1)) {
+      const cells = line.cells;
+      const cell = x => clean(cells.filter(b => Math.abs(b.x - x) < tol).map(b => b.value).join(''));
+      const label = cell(nameCol.x);
+      if (!label || !/[\u3400-\u9fff]/.test(label)) continue;
+      const actionText = cell(actionCol.x);
+      const priceText = cell(priceCol.x).replace(/,/g, '');
+      const sharesText = cell(sharesCol.x).replace(/,/g, '');
+      const code = names.get(label);
+      let reason = '';
+      if (!code) reason = '未唯一匹配 A 股代码';
+      else if (!/买|卖|证券买入|证券卖出/.test(actionText)) reason = '买卖方向无法识别';
+      else if (!/^\d+(?:\.\d+)?$/.test(priceText) || !(Number(priceText) > 0)) reason = '成交价格无效';
+      else if (!/^\d+$/.test(sharesText) || !(Number(sharesText) > 0)) reason = '成交数量无效';
+      if (reason) skipped.push({name: label, reason});
+      else rows.push({code, name: label, action: /买/.test(actionText) ? 'BUY' : 'SELL',
+        price: Number(priceText), shares: Number(sharesText)});
+    }
+    return {rows, skipped};
+  }
+
+  function simulateGrid(bars, cfg) {
+    const list = (Array.isArray(bars) ? bars : []).filter(b => b && Number(b.close) > 0);
+    const base = Number(cfg?.base_price), step = Number(cfg?.step_pct);
+    const shares = Number(cfg?.shares_per_grid);
+    if (!(base > 0) || !(step > 0) || !(shares > 0) || !list.length) {
+      return {trades: [], realized: 0, buys: 0, sells: 0, maxCapital: 0, finalGrid: 0, paired: 0};
+    }
+    const minBuy = -(Number(cfg.max_buy_grid) || 0), maxSell = Number(cfg.max_sell_grid) || 0;
+    const priceAt = n => roundTo(base * (1 + n * step / 100), gridPrecision(cfg.code || ''));
+    let grid = 0, cash = 0, realized = 0, maxCapital = 0, paired = 0;
+    const buysQ = [], trades = [];
+    const buy = (day, level) => {
+      const price = priceAt(level);
+      trades.push({day, action: 'BUY', grid: level, price, shares});
+      buysQ.push({price, shares});
+      cash += price * shares;
+      maxCapital = Math.max(maxCapital, cash);
+      grid = level;
+    };
+    const sell = (day, level) => {
+      const price = priceAt(level);
+      trades.push({day, action: 'SELL', grid: level, price, shares});
+      if (buysQ.length) {
+        const b = buysQ.shift();
+        realized += (price - b.price) * b.shares;
+        cash -= b.price * b.shares;
+        paired++;
+      }
+      grid = level;
+    };
+    for (const bar of list) {
+      const low = Number(bar.low), high = Number(bar.high);
+      let guard = 0;
+      while (grid - 1 >= minBuy && Number.isFinite(low) && low <= priceAt(grid - 1) && guard++ < 50) buy(bar.day, grid - 1);
+      while (grid + 1 <= maxSell && Number.isFinite(high) && high >= priceAt(grid + 1) && guard++ < 100) sell(bar.day, grid + 1);
+      if (guard >= 100) break;
+    }
+    return {trades, realized: roundTo(realized, 2), buys: trades.filter(t => t.action === 'BUY').length,
+      sells: trades.filter(t => t.action === 'SELL').length, maxCapital: roundTo(maxCapital, 2),
+      finalGrid: grid, paired};
+  }
+
+  function riskOverview(portfolio, snapshots, grid) {
+    const stocks = Array.isArray(portfolio?.stocks) ? portfolio.stocks : [];
+    const total = Number(portfolio?.total_value) || 0;
+    const values = stocks.map(r => Number(r.value) || 0).sort((a, b) => b - a);
+    const pct = v => total > 0 ? roundTo(v / total * 100, 2) : 0;
+    let peak = 0, maxDrawdown = 0;
+    for (const s of Array.isArray(snapshots) ? snapshots : []) {
+      const v = Number(s?.total_value);
+      if (!(v > 0)) continue;
+      if (v > peak) peak = v;
+      if (peak > 0) maxDrawdown = Math.max(maxDrawdown, (peak - v) / peak * 100);
+    }
+    let gridCapital = 0;
+    for (const g of Object.values(grid || {})) {
+      if (!g) continue;
+      gridCapital += (Number(g.base_price) || 0) * (Number(g.shares_per_grid) || 0) * (Number(g.max_buy_grid) || 0);
+    }
+    return {top1Pct: pct(values[0] || 0), top3Pct: pct(values[0] + values[1] + values[2]),
+      maxDrawdownPct: roundTo(maxDrawdown, 2), gridCapital: roundTo(gridCapital, 2),
+      gridCapitalPct: pct(gridCapital), holdings: stocks.length};
+  }
+
+  function csvCell(value) {
+    const text = value == null ? '' : String(value);
+    return /[",\n\r]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+
+  function tradesCsv(trades) {
+    const header = ['时间', '代码', '名称', '方向', '价格', '股数', '成交金额', '费用', '已实现盈亏', '备注'];
+    const lines = [header.join(',')];
+    for (const t of Array.isArray(trades) ? trades : []) {
+      if (!t) continue;
+      const price = Number(t.price) || 0, shares = Number(t.shares) || 0;
+      lines.push([csvCell(t.at), csvCell(t.code), csvCell(t.name), csvCell(t.action === 'BUY' ? '买入' : '卖出'),
+        price, shares, (price * shares).toFixed(2), (Number(t.fee) || 0).toFixed(2),
+        (Number(t.realized) || 0).toFixed(2), csvCell(t.note)].join(','));
+    }
+    return '\ufeff' + lines.join('\n') + '\n';
+  }
+
+  function monthlySummary(trades) {
+    const months = new Map();
+    for (const t of Array.isArray(trades) ? trades : []) {
+      if (!t || !/^\d{4}-\d{2}/.test(String(t.at || ''))) continue;
+      const month = String(t.at).slice(0, 7);
+      if (!months.has(month)) months.set(month, {month, realized: 0, fees: 0, sellCount: 0, wins: 0, tradeCount: 0, buyCount: 0});
+      const m = months.get(month);
+      m.tradeCount++;
+      m.fees += Number(t.fee) || 0;
+      if (t.action === 'SELL') {
+        m.sellCount++;
+        m.realized += Number(t.realized) || 0;
+        if ((Number(t.realized) || 0) > 0) m.wins++;
+      } else if (t.action === 'BUY') m.buyCount++;
+    }
+    return [...months.values()].sort((a, b) => b.month.localeCompare(a.month)).map(m => ({
+      ...m, realized: roundTo(m.realized, 2), fees: roundTo(m.fees, 2),
+      winRate: m.sellCount ? roundTo(m.wins / m.sellCount, 4) : 0}));
+  }
+
+  const StockCore = {searchStocks, calcIndicators, evaluateScanPicks, briefText, readTradesImage, simulateGrid,
+    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
     gridPrice, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
     fmtMoney, signedMoney, summaryText, scanDiff, mergePendingGrid, addWatch, removeWatch, upsertSnapshot,
     recordScanHistory, buildBackup, parseBackup};

@@ -10,6 +10,8 @@ section[hidden]{display:none}
 .chart-heading,.chart-date{display:flex;justify-content:space-between;align-items:center}
 .chart-heading span,dt{font-size:13px;color:#536861}
 #candles{display:block;width:100%;height:230px;touch-action:pan-y}
+#indicator{display:block;width:100%;height:96px;touch-action:pan-y}
+#indicator[hidden]{display:none}
 .chart-date{margin:10px 0}
 .chart-date button{min-width:44px;font-size:22px}
 #bar-data{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0 0}

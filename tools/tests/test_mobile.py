@@ -149,6 +149,31 @@ class MobileTest(unittest.TestCase):
         res27 = self.tick({'600487': stamp(d2027, 38.0, 38.0), '002475': stamp(d2027, 47.0, 47.0)}, d2027)
         self.assertTrue(any('2027' in w for w in res27['warnings']), res27['warnings'])
 
+    def test_calendar_config_overrides_holiday_table(self):
+        cfg = dict(self.cfg, calendar={
+            'holidays': ['2027-01-01', '2027-02-08'],
+            'workdays': ['2027-02-06'],
+        })
+        self.ns['initialize'](json.dumps(cfg, ensure_ascii=False), json.dumps(STATE0))
+        ih = self.ns['is_holiday']
+        self.assertTrue(ih(dt.date(2027, 1, 1)))
+        self.assertTrue(ih(dt.date(2027, 2, 8)))
+        self.assertFalse(ih(dt.date(2027, 2, 6)))  # 调休补班周六
+        self.assertFalse(ih(dt.date(2027, 1, 4)))
+        self.assertTrue(ih(dt.date(2026, 10, 1)))  # 内置表仍然生效
+        res = self.tick({'600487': stamp(self.now, 38.0, 38.0), '002475': stamp(self.now, 47.0, 47.0)})
+        d2027 = dt.datetime(2027, 1, 4, 10, 0, 0, tzinfo=CN)
+        res27 = self.tick({'600487': stamp(d2027, 38.0, 38.0), '002475': stamp(d2027, 47.0, 47.0)}, d2027)
+        self.assertEqual(res['warnings'], [], '已配置 2027 日历后不应再提示缺失')
+        self.assertEqual(res27['warnings'], [])
+
+    def test_calendar_without_new_year_keeps_warning(self):
+        cfg = dict(self.cfg, calendar={'holidays': ['2027-01-01'], 'workdays': []})
+        self.ns['initialize'](json.dumps(cfg, ensure_ascii=False), json.dumps(STATE0))
+        d2028 = dt.datetime(2028, 1, 4, 10, 0, 0, tzinfo=CN)
+        res = self.tick({'600487': stamp(d2028, 38.0, 38.0), '002475': stamp(d2028, 47.0, 47.0)}, d2028)
+        self.assertTrue(any('2028' in w for w in res['warnings']), res['warnings'])
+
     def test_watchlist_persists_across_initialize(self):
         self.ns['set_watchlist'](json.dumps([{'code': '000725', 'name': '京东方A'}, {'code': 'bad'}]))
         self.ns['initialize'](json.dumps(self.cfg, ensure_ascii=False), json.dumps(STATE0))

@@ -49,6 +49,66 @@
         row[key] = i >= period - 1 ? sum / period : null;
       });
     }
+    if (window.StockCore) {
+      const ind = StockCore.calcIndicators(data);
+      data.forEach((row, i) => Object.assign(row, ind[i]));
+    }
+  }
+
+  function indicatorKind() { return $('chart-indicator') ? $('chart-indicator').value : 'none'; }
+
+  function drawIndicator(kind, ctx, width, step, x) {
+    const area = $('indicator');
+    if (!area) return;
+    if (!kind || kind === 'none' || kind === 'BOLL' || minutes) { area.hidden = true; return; }
+    area.hidden = false;
+    const cw = area.clientWidth || width || 320, ch = area.clientHeight || 90;
+    const ratio = window.devicePixelRatio || 1;
+    area.width = Math.round(cw * ratio);
+    area.height = Math.round(ch * ratio);
+    const ictx = area.getContext('2d');
+    ictx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ictx.clearRect(0, 0, cw, ch);
+    ictx.font = '10px system-ui';
+    ictx.fillStyle = '#536861';
+    const left = 52, right = 6;
+    const plotW = cw - left - right;
+    const sx = i => left + (step * (i + 0.5)) * (plotW / (width - left - right || 1));
+    const line = (key, color, lo, hi, label) => {
+      ictx.strokeStyle = color; ictx.lineWidth = 1.2; ictx.beginPath();
+      let started = false;
+      rows.forEach((r, i) => {
+        const v = r[key];
+        if (v == null || !Number.isFinite(v)) { started = false; return; }
+        const y = 6 + (hi - v) / (hi - lo || 1) * (ch - 18);
+        if (started) ictx.lineTo(sx(i), y); else ictx.moveTo(sx(i), y);
+        started = true;
+      });
+      ictx.stroke();
+      if (label) ictx.fillText(label, 2, 12);
+    };
+    if (kind === 'BOLL') {
+      const vals = rows.flatMap(r => [r.bollUpper, r.bollLower]).filter(Number.isFinite);
+      if (!vals.length) return;
+      const lo = Math.min(...vals), hi = Math.max(...vals);
+      line('bollUpper', '#985018', lo, hi); line('bollMid', '#5659a8', lo, hi); line('bollLower', '#985018', lo, hi);
+      ictx.fillText('BOLL', 2, 12);
+    } else if (kind === 'MACD') {
+      const vals = rows.flatMap(r => [r.dif, r.dea, r.hist]).filter(Number.isFinite);
+      const max = Math.max(...vals.map(Math.abs), 0.0001);
+      const midY = ch / 2;
+      rows.forEach((r, i) => {
+        if (r.hist == null) return;
+        ictx.fillStyle = r.hist >= 0 ? '#b33639' : '#157454';
+        const h = Math.abs(r.hist) / max * (ch / 2 - 6);
+        ictx.fillRect(sx(i) - Math.max(1, step * 0.35), r.hist >= 0 ? midY - h : midY, Math.max(1, step * 0.7), h);
+      });
+      line('dif', '#985018', -max, max, 'MACD'); line('dea', '#5659a8', -max, max);
+    } else if (kind === 'KDJ') {
+      line('k', '#985018', 0, 100, 'KDJ'); line('d', '#5659a8', 0, 100); line('j', '#285845', -20, 120);
+    } else if (kind === 'RSI') {
+      line('rsi6', '#985018', 0, 100, 'RSI'); line('rsi12', '#5659a8', 0, 100);
+    }
   }
 
   function mergeQuote(bars, quote, today) {
@@ -95,7 +155,8 @@
     ctx.scale(ratio, ratio);
     const step = (width - left - right) / rows.length;
     const x = i => left + step * (i + 0.5);
-    const visibleAverages = rows.flatMap(r => [r.ma5, r.ma20]).filter(Number.isFinite);
+    const showBoll = !minutes && indicatorKind() === 'BOLL';
+    const visibleAverages = rows.flatMap(r => showBoll ? [r.ma5, r.ma20, r.bollUpper, r.bollLower] : [r.ma5, r.ma20]).filter(Number.isFinite);
     const high = Math.max(...visibleAverages, ...rows.map(r => r.high));
     const low = Math.min(...visibleAverages, ...rows.map(r => r.low));
     const pad = Math.max((high - low) * 0.05, 0.01);
@@ -144,6 +205,23 @@
       });
       ctx.stroke();
     }
+    if (showBoll) {
+      for (const key of ['bollUpper', 'bollLower']) {
+        ctx.strokeStyle = '#985018';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        let started = false;
+        rows.forEach((r, i) => {
+          if (r[key] == null) { started = false; return; }
+          if (started) ctx.lineTo(x(i), priceY(r[key]));
+          else ctx.moveTo(x(i), priceY(r[key]));
+          started = true;
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
     const lines = overlayLines();
     renderOverlays(lines);
     ctx.setLineDash([]);
@@ -164,6 +242,7 @@
       ctx.fillText(l.label, width - right - 2, y - 2);
       ctx.textAlign = 'left';
     }
+    drawIndicator(indicatorKind(), ctx, width, step, x);
   }
 
   function select(index) {
@@ -187,6 +266,36 @@
     minutes = Number($('chart-kind').value);
     $('chart-period').hidden = minutes > 0;
     load();
+  };
+  if ($('chart-indicator')) $('chart-indicator').onchange = () => { if (rows.length) draw(); };
+
+  /* ---------- 网格参数历史模拟 ---------- */
+  function fillSimForm() {
+    const g = config?.grid?.[stock?.code];
+    const last = history.at(-1)?.close || saved.quotes?.[stock?.code]?.price || stock?.cost || 10;
+    const val = (id, v) => { if ($(id) && document.activeElement !== $(id)) $(id).value = v; };
+    val('sim-base', g ? g.base_price : Number(last).toFixed(2));
+    val('sim-step', g ? g.step_pct : 3);
+    val('sim-shares', g ? g.shares_per_grid : 100);
+    val('sim-buy', g ? g.max_buy_grid : 2);
+    val('sim-sell', g ? g.max_sell_grid : 2);
+  }
+  if ($('run-sim')) $('run-sim').onclick = () => {
+    if (!history.length || minutes) { $('sim-status').textContent = '请先加载日 K 线。'; return; }
+    const cfg = {base_price: $('sim-base').valueAsNumber, step_pct: $('sim-step').valueAsNumber,
+      shares_per_grid: $('sim-shares').valueAsNumber, max_buy_grid: $('sim-buy').valueAsNumber,
+      max_sell_grid: $('sim-sell').valueAsNumber, code: stock.code};
+    if (!(cfg.base_price > 0) || !(cfg.step_pct > 0) || !Number.isInteger(cfg.shares_per_grid) || cfg.shares_per_grid <= 0 ||
+        !Number.isInteger(cfg.max_buy_grid) || cfg.max_buy_grid < 0 || !Number.isInteger(cfg.max_sell_grid) || cfg.max_sell_grid < 0) {
+      $('sim-status').textContent = '请填写有效的基准价、步长、每格股数和网格数。'; return;
+    }
+    const res = Core.simulateGrid(history, cfg);
+    $('sim-status').textContent = '模拟区间 ' + history[0].day + ' ~ ' + history[history.length - 1].day +
+      ' · 共 ' + res.trades.length + ' 笔（买 ' + res.buys + ' / 卖 ' + res.sells + '）';
+    $('sim-result').innerHTML = '<p>配对收益 '+money(res.realized)+' 元 · 最大投入资金 '+money(res.maxCapital)+
+      ' 元 · 配对 '+res.paired+' 次 · 期末格位 '+(res.finalGrid>=0?'+':'')+res.finalGrid+'</p>'+
+      (res.trades.slice(0, 20).map(t => '<div class="notice"><small>'+escapeHtml(t.day)+'</small><div>'+(t.action==='BUY'?'买入':'卖出')+
+        ' '+t.grid+' 格 @ '+t.price+' × '+t.shares+' 股</div></div>').join('') || '<p class="muted">该区间未触发网格交易</p>');
   };
 
   async function load(keep = false) {
@@ -212,6 +321,7 @@
       const followLatest = !rows.length || selected === rows.length - 1;
       history = data;
       calculateAverages(history);
+      fillSimForm();
       $('chart-body').hidden = false;
       setPeriod(days, followLatest);
     } catch (error) {

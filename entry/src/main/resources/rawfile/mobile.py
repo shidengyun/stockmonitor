@@ -8,9 +8,33 @@ should_send_email = lambda *args, **kwargs: False
 
 WATCHLIST = []
 PCT_STATE = {"day": "", "base": {}, "notified": {}}
-HOLIDAYS = {2026: set(_CHINA_HOLIDAYS_2026)}
-WORKDAYS = {2026: set(_CHINA_WORKDAYS_2026)}
+_BUILTIN_HOLIDAYS = {2026: set(_CHINA_HOLIDAYS_2026)}
+_BUILTIN_WORKDAYS = {2026: set(_CHINA_WORKDAYS_2026)}
+HOLIDAYS = {y: set(v) for y, v in _BUILTIN_HOLIDAYS.items()}
+WORKDAYS = {y: set(v) for y, v in _BUILTIN_WORKDAYS.items()}
 _holiday_warned_year = 0
+
+
+def _build_calendar(calendar):
+    """合并内置节假日表与配置页维护的交易日历（配置按年份追加/覆盖）。"""
+    global HOLIDAYS, WORKDAYS
+    holidays = {y: set(v) for y, v in _BUILTIN_HOLIDAYS.items()}
+    workdays = {y: set(v) for y, v in _BUILTIN_WORKDAYS.items()}
+    if not isinstance(calendar, dict):
+        calendar = {}
+    for key, target in (("holidays", holidays), ("workdays", workdays)):
+        items = calendar.get(key)
+        for day in items if isinstance(items, list) else []:
+            text = str(day)
+            if len(text) != 10 or text[4] != "-" or text[7] != "-":
+                continue
+            try:
+                year = int(text[:4])
+            except ValueError:
+                continue
+            target.setdefault(year, set()).add(text)
+    HOLIDAYS = holidays
+    WORKDAYS = workdays
 
 
 def mac_notify(title, subtitle, message, event_type):
@@ -87,8 +111,10 @@ def _calendar_warnings(today):
 
 
 def initialize(config, state):
-    global GRID_CONFIG, GRID_STATUS
+    global GRID_CONFIG, GRID_STATUS, _holiday_warned_year
     cfg = json.loads(config)
+    _build_calendar(cfg.get('calendar'))
+    _holiday_warned_year = 0
     GRID_CONFIG = cfg.get('grid') or {}
     GRID_STATUS = json.loads(state) if state else (cfg.get('state') or {})
     if not isinstance(GRID_STATUS, dict):

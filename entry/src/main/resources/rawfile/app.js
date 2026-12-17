@@ -9,7 +9,8 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&l
 const read = (key, fallback) => JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
 const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 const WATCH_KEY='watch', CFG_KEY='config-override', TRADES_KEY='trades', SNAP_KEY='snapshots',
-  SCANH_KEY='scan-history', PENDING_KEY='pending-grid', SCANNER_KEY='scanner';
+  SCANH_KEY='scan-history', PENDING_KEY='pending-grid', SCANNER_KEY='scanner', TRACKING_KEY='scan-tracking',
+  BRIEF_KEY='brief-flags';
 // Replay a pending fill if the app closed between the three local storage writes.
 function finishFill(commit) {
   write(CFG_KEY,commit.config);
@@ -28,6 +29,9 @@ let trades = read(TRADES_KEY, []);
 let snapshots = read(SNAP_KEY, []);
 let scanHistory = read(SCANH_KEY, []);
 let pendingGrid = read(PENDING_KEY, []);
+let scanTracking = read(TRACKING_KEY, null);
+let briefFlags = Object.assign({premarket:false, noon:false, close:false}, read(BRIEF_KEY, {}));
+let importedTrades = [];
 
 async function request(path, encoding='utf-8') {
   const res = await fetch(path,{cache:'no-store'});
@@ -74,7 +78,7 @@ function monitorStatusText(code, quote, cache, background) {
   return '止盈止损 · '+foreground+'（点位 '+(calculated||'尚未生成')+'） · 后台规则 '+rule+' '+(background?.day||'');
 }
 
-let displayedDay = '', displayedDaily = null;
+let displayedDay = '', displayedDaily = null, lastAttribution = null;
 const brokerTotals = read('broker-pnl', {});
 function renderBrokerDiff() {
   const actual = brokerTotals[displayedDay];
@@ -123,6 +127,7 @@ function render(cache) {
   }
   const quoteDay = Object.values(cache.quotes || {}).map(q => q.stamp.slice(0,10)).sort().pop();
   const attribution = Core.dailyAttribution(quoteDay || cnDay(),stocks,cache.quotes,trades,openingFor(cache,quoteDay));
+  lastAttribution = attribution;
   const daily = new Map(attribution.rows.map(r=>[r.code,r.pnl]));
   $('day-pnl').textContent = daily.size ? quoteDay+' 预估盈亏　'+money(attribution.total)+' 元'+
     (attribution.missing.length ? '（部分持仓待核对）' : '') : '当日预估盈亏　等待有效数据';
@@ -147,6 +152,18 @@ function render(cache) {
   renderWatch();
   renderPendingGrid();
   renderTrades();
+  renderRisk();
+  pushWidget();
+}
+function pushWidget() {
+  const p = saved.portfolio;
+  if (!p || typeof notices === 'undefined' || typeof notices.setWidgetData !== 'function') return;
+  try {
+    notices.setWidgetData(JSON.stringify({value: money(p.total_value), profit: (p.total_profit >= 0 ? '+' : '-') + money(Math.abs(p.total_profit)),
+      profitPct: (p.total_profit_pct >= 0 ? '+' : '') + p.total_profit_pct.toFixed(2) + '%',
+      dayPnl: lastAttribution && lastAttribution.rows.length ? (lastAttribution.total >= 0 ? '+' : '-') + money(Math.abs(lastAttribution.total)) : '—',
+      pending: String(pendingGrid.filter(x=>x.status==='pending').length), updated: cnDay() + ' ' + cnTime().slice(0,5)}));
+  } catch (e) { /* 卡片不可用时忽略 */ }
 }
 function renderWatch() {
   const rows = new Map((saved.watchRows || []).map(r => [r.code, r]));
@@ -170,15 +187,26 @@ function renderPendingGrid() {
   ).join('') || '<p class="muted">暂无待确认的网格提醒</p>';
 }
 function renderTrades() {
+  const summary = Core.monthlySummary(trades);
+  $('monthly-summary').innerHTML = summary.slice(0, 12).map(m =>
+    '<div class="notice"><small>'+m.month+'</small><div>成交 '+m.tradeCount+' 笔（买 '+m.buyCount+' / 卖 '+m.sellCount+'）· 已实现 '+
+    money(m.realized)+' 元 · 费用 '+money(m.fees)+' 元 · 卖出胜率 '+(m.sellCount ? (m.winRate*100).toFixed(0)+'%' : '—')+'</div></div>'
+  ).join('') || '<p class="muted">暂无月度汇总</p>';
   $('trade-list').innerHTML = trades.slice(0, 100).map(t =>
     '<div class="notice"><small>'+escapeHtml(t.at)+'</small><div>'+(t.action==='BUY'?'买入':'卖出')+' '+escapeHtml(t.name)+' '+t.code+' · '+t.shares+' 股 @ '+t.price+
     (t.gridId ? ' · 提醒 '+money(t.signalPrice)+' 元 × '+t.signalShares+' 股' : '')+' · 费用 '+money(t.fee || 0)+(t.realized ? ' · 已实现 '+money(t.realized) : '')+(t.note ? ' · '+escapeHtml(t.note) : '')+(t.grid != null ? ' · 网格 '+t.grid : '')+'</div></div>'
   ).join('') || '<p>暂无交易流水</p>';
 }
+function targetLabel(t) {
+  const base = t.direction === 'trail'
+    ? escapeHtml(t.name)+' · 高点回落 '+t.pct+'%（激活价 '+t.price+' 元）'
+    : escapeHtml(t.name)+' · '+(t.direction==='up'?'≥ ':'≤ ')+t.price+' 元';
+  return base + (t.expires ? ' · 至 '+escapeHtml(t.expires) : '') + (t.repeat ? ' · 每日重复' : '');
+}
 function renderTargets() {
   const targets = saved.targets || [];
   function list(items) {
-    return items.map(t => '<div class="target-row"><span>'+escapeHtml(t.name)+' · '+(t.direction==='up'?'≥ ':'≤ ')+t.price+' 元</span>'+
+    return items.map(t => '<div class="target-row"><span>'+targetLabel(t)+'</span>'+
       '<button data-remove-target="'+t.code+'-'+t.direction+'">删除</button></div>').join('');
   }
   $('all-targets').innerHTML = list(targets) || '<p>暂无提醒，可在个股详情中设置。</p>';
@@ -195,9 +223,18 @@ $('target-form').onsubmit = event => {
   const code = $('stock-code').textContent, name = $('stock-name').textContent;
   const direction = $('target-direction').value, price = $('target-price').valueAsNumber;
   if (!Number.isFinite(price) || price <= 0) return;
+  const entry = {code, name, direction, price};
+  if (direction === 'trail') {
+    const pct = $('target-pct').valueAsNumber;
+    if (!Number.isFinite(pct) || pct <= 0 || pct >= 100) { $('target-feedback').textContent = '回落幅度必须在 0-100% 之间。'; return; }
+    entry.pct = pct;
+  }
+  const expires = $('target-expires').value;
+  if (expires) entry.expires = expires;
+  if ($('target-repeat').checked) entry.repeat = true;
   const others = (saved.targets || []).filter(t => t.code !== code || t.direction !== direction);
-  saveTargets([...others, {code, name, direction, price}]);
-  $('target-price').value = '';
+  saveTargets([...others, entry]);
+  $('target-price').value = ''; $('target-pct').value = ''; $('target-expires').value = ''; $('target-repeat').checked = false;
   $('target-feedback').textContent = '已保存，等待有效行情。';
   if (engine && py) refresh();
 };
@@ -209,8 +246,8 @@ for (const id of ['all-targets','stock-targets']) {
     $('target-feedback').textContent = '已删除提醒。';
   };
 }
-function evaluateTargets(targets, quotes, liveCodes) {
-  return Core.evaluateTargets(targets, quotes, liveCodes);
+function evaluateTargets(targets, quotes, liveCodes, options) {
+  return Core.evaluateTargets(targets, quotes, liveCodes, options);
 }
 async function bars(code, full) {
   const id = symbol(code);
@@ -336,8 +373,16 @@ function saveSnapshot(day) {
   renderStats();
   return true;
 }
+function renderRisk() {
+  const risk = Core.riskOverview(saved.portfolio, snapshots, config?.grid || {});
+  $('risk-overview').innerHTML = saved.portfolio
+    ? '<p>持仓 '+risk.holdings+' 只 · 第一大占比 '+risk.top1Pct+'% · 前三大占比 '+risk.top3Pct+'%</p>'+
+      '<p>收益曲线最大回撤 '+risk.maxDrawdownPct+'% · 网格占用资金约 '+money(risk.gridCapital)+' 元（占市值 '+risk.gridCapitalPct+'%）</p>'
+    : '<p class="muted">等待行情</p>';
+}
 function renderStats() {
   const latest = snapshots[snapshots.length - 1];
+  renderRisk();
   $('stats-summary').textContent = latest ? Core.summaryText(latest) : '暂无收盘快照';
   $('snapshot-list').innerHTML = [...snapshots].reverse().slice(0, 30).map(s =>
     '<div class="notice"><small>'+s.day+'</small><div>'+escapeHtml(Core.summaryText(s))+'</div><div class="card-actions"><button data-delete-snapshot="'+s.day+'">删除</button></div></div>'
@@ -382,6 +427,7 @@ function drawEquity() {
 function renderScanHistory() {
   const diff = Core.scanDiff(scanHistory);
   const latestDay = scanHistory.length ? scanHistory[scanHistory.length - 1].day : '';
+  renderTracking();
   $('scan-history').innerHTML = [...scanHistory].reverse().slice(0, 30).map(h => {
     const picks = (h.picks || []).map(p => {
       const d = h.day === latestDay ? diff[p.code] : null;
@@ -426,13 +472,13 @@ async function refresh() {
     }
     if (config !== refreshConfig) return;
     const result=JSON.parse(engine.tick(JSON.stringify(quotes)));
-    const custom=evaluateTargets(saved.targets || [], quotes, result.liveCodes||[]);
+    const custom=evaluateTargets(saved.targets || [], quotes, result.liveCodes||[], {day, state:saved.targetState});
     const at=day+' '+cnTime();
     const events=[...custom.messages,...result.alerts].map(text=>({at,text}));
     pendingGrid=Core.mergePendingGrid(pendingGrid, result.gridEvents||[], at);
     write(PENDING_KEY, pendingGrid);
     const tradingDay=!py.runPython('is_holiday()');
-    const updated={marketDay:day,tradingDay,previousDay:result.previousDay,liveCodes:result.liveCodes,levelTimes,targets:custom.pending,state:result.state,pctState:result.pctState,portfolio:result.portfolio,quotes,watchRows:result.watch,events:[...events,...saved.events].slice(0,200)};
+    const updated={marketDay:day,tradingDay,previousDay:result.previousDay,liveCodes:result.liveCodes,levelTimes,targets:custom.pending,targetState:custom.state,state:result.state,pctState:result.pctState,portfolio:result.portfolio,quotes,watchRows:result.watch,events:[...events,...saved.events].slice(0,200)};
     localStorage.setItem('monitor',JSON.stringify(updated)); saved=updated;
     document.dispatchEvent(new Event('quotes-updated'));
     const exitTypes = [];
@@ -445,7 +491,9 @@ async function refresh() {
     showPriceAlerts([...custom.messages,...messages],false,exitTypes);
     if (events.length && typeof notices!=='undefined') notices.publish(events.map(e=>e.text).join('；').slice(0,450));
     if (typeof notices!=='undefined') {
-      notices.setRules(JSON.stringify(Core.buildRules({tick:result, config, targets:saved.targets||[], tradingDay, day})));
+      const rules = Core.buildRules({tick:result, config, targets:saved.targets||[], tradingDay, day});
+      rules.briefs = briefPlan(day, tradingDay, result);
+      notices.setRules(JSON.stringify(rules));
     }
     render(saved);
     if (result.warnings?.length) { $('warnings').hidden=false; $('warnings').textContent=result.warnings.join('；'); }
@@ -504,10 +552,31 @@ document.querySelectorAll('nav button').forEach(button=>button.onclick=()=>{
   if (button.dataset.page === 'stats') drawEquity();
 });
 
+/* ---------- 股票搜索联想 ---------- */
+function fillStockOptions(query) {
+  if (!pool) return;
+  const list = Core.searchStocks(pool, query, 8);
+  $('stock-options').innerHTML = list.map(r => '<option value="'+r.code+'">'+escapeHtml(r.name)+'</option>').join('');
+}
+function resolveCode(value) {
+  const v = String(value || '').trim();
+  if (/^\d{6}$/.test(v)) return v;
+  if (!pool || !v) return v;
+  const hit = Core.searchStocks(pool, v, 8).find(r => String(r.name).normalize('NFKC').toUpperCase() === v.normalize('NFKC').toUpperCase());
+  return hit ? hit.code : v;
+}
+for (const id of ['watch-code', 'holding-code', 'trade-code']) {
+  const input = $(id);
+  if (input && input.addEventListener) {
+    input.addEventListener('input', () => fillStockOptions(input.value));
+    input.addEventListener('change', () => { const code = resolveCode(input.value); if (/^\d{6}$/.test(code)) input.value = code; });
+  }
+}
+
 /* ---------- 自选股 ---------- */
 $('watch-form').onsubmit = async event => {
   event.preventDefault();
-  const res = Core.addWatch(watch, $('watch-code').value, $('watch-name').value);
+  const res = Core.addWatch(watch, resolveCode($('watch-code').value), $('watch-name').value);
   if (!res.ok) { $('watch-feedback').textContent = res.error; return; }
   watch = res.list; write(WATCH_KEY, watch);
   $('watch-code').value = ''; $('watch-name').value = '';
@@ -595,8 +664,8 @@ $('pending-grid').onclick = async event => {
 };
 $('trade-form').onsubmit = async event => {
   event.preventDefault();
-  const code = $('trade-code').value.trim();
-  const known = config?.portfolio.find(r => r.code === code)?.name || saved.portfolio?.stocks?.find(r => r.code === code)?.name || code;
+  const code = resolveCode($('trade-code').value);
+  const known = config?.portfolio.find(r => r.code === code)?.name || pool?.find(r => r[0] === code)?.[1] || saved.portfolio?.stocks?.find(r => r.code === code)?.name || code;
   const gridItem = editingGridId ? pendingGrid.find(p=>p.id===editingGridId) : null;
   if (editingGridId && !gridItem) { $('trade-feedback').textContent='此提醒已处理'; clearGridSelection(); return; }
   const res = recordTrade({code, action: $('trade-action').value, price: $('trade-price').valueAsNumber,
@@ -631,6 +700,8 @@ function gridRowHtml(code, g) {
 }
 function renderConfig(cfg) {
   if (!cfg) return;
+  $('calendar-holidays').value = (cfg.calendar?.holidays || []).join('\n');
+  $('calendar-workdays').value = (cfg.calendar?.workdays || []).join('\n');
   $('config-portfolio').innerHTML = cfg.portfolio.map(configRowHtml).join('') || '<p class="muted">暂无持仓</p>';
   $('config-grid').innerHTML = cfg.portfolio.map(r => {
     const g = cfg.grid?.[r.code];
@@ -656,7 +727,9 @@ function readConfigForm() {
       max_sell_grid: Number(row.querySelector('[data-f="max_sell_grid"]').value),
     };
   });
-  return {portfolio, grid, halfDays: config?.halfDays || []};
+  const lines = id => $('calendar-' + id).value.split(/[\s,，;；]+/).map(v => v.trim()).filter(Boolean);
+  return {portfolio, grid, halfDays: config?.halfDays || [],
+    calendar: {holidays: lines('holidays'), workdays: lines('workdays')}};
 }
 async function commitConfig(cfg, okMessage) {
   const res = Core.validateConfig(cfg);
@@ -691,7 +764,7 @@ $('config').onclick = async event => {
 $('holding-form').onsubmit = event => {
   event.preventDefault();
   const cfg = readConfigForm();
-  const code = $('holding-code').value.trim();
+  const code = resolveCode($('holding-code').value);
   if (cfg.portfolio.some(r => r.code === code)) { $('config-feedback').textContent = '保存失败 · ' + code + ' 已在持仓中'; return; }
   cfg.portfolio.push({code, name: $('holding-name').value.trim(), shares: Number($('holding-shares').value), cost: Number($('holding-cost').value)});
   renderConfig(cfg);
@@ -768,7 +841,7 @@ $('apply-image').onclick = async () => {
 $('export-backup').onclick = async () => {
   const backup = Core.buildBackup({configOverride, watch, targets: saved.targets || [], trades, snapshots,
     scanHistory, pendingGrid, state: saved.state, pctState: saved.pctState, events: saved.events || [],
-    scanner: scanner || null, brokerTotals});
+    scanner: scanner || null, brokerTotals, scanTracking, briefFlags});
   const name = 'stock-monitor-backup-' + cnDay() + '.json';
   const text = JSON.stringify(backup, null, 2);
   if (typeof notices !== 'undefined') {
@@ -797,11 +870,167 @@ $('import-backup').onclick = async () => {
   if (d.scanHistory) { scanHistory = d.scanHistory; write(SCANH_KEY, scanHistory); }
   if (d.pendingGrid) { pendingGrid = d.pendingGrid; write(PENDING_KEY, pendingGrid); }
   if (d.scanner) { scanner = d.scanner; write(SCANNER_KEY, scanner); }
+  if (d.scanTracking) { scanTracking = d.scanTracking; write(TRACKING_KEY, scanTracking); }
+  if (d.briefFlags) { briefFlags = Object.assign({premarket:false, noon:false, close:false}, d.briefFlags); write(BRIEF_KEY, briefFlags); }
   localStorage.setItem('monitor', JSON.stringify(saved));
   render(saved); renderStats(); renderScanHistory(); showScan();
   $('backup-feedback').textContent = '导入成功，正在应用配置…';
   try { await applyConfig(); $('backup-feedback').textContent = '导入成功，配置已生效。'; }
   catch (e) { $('backup-feedback').textContent = '导入完成，但应用配置失败 · ' + String(e.message || e); }
+};
+
+/* ---------- 定时简报 ---------- */
+function briefPayload() {
+  const p = saved.portfolio;
+  return {day: cnDay(), totalValue: p?.total_value || 0, dayPnl: lastAttribution?.rows?.length ? lastAttribution.total : null,
+    totalProfit: p?.total_profit || 0, gridProfit: Object.values(saved.state || {}).reduce((n,x)=>n+(Number(x?.total_profit)||0),0),
+    alerts: (saved.events || []).filter(e => String(e.at || '').startsWith(cnDay())).length,
+    watchCount: watch.length, pendingGrid: pendingGrid.filter(x=>x.status==='pending').length,
+    scanPicks: scanner && scanner.day === cnDay() ? scanner.picks.length : 0};
+}
+function briefPlan(day, tradingDay, result) {
+  const times = {premarket: '09:25', noon: '11:35', close: '15:05'};
+  const out = [];
+  for (const kind of ['premarket', 'noon', 'close']) {
+    if (briefFlags[kind]) out.push({kind, day, time: times[kind], text: Core.briefText(kind, briefPayload())});
+  }
+  return out;
+}
+for (const kind of ['premarket', 'noon', 'close']) {
+  const box = $('brief-' + kind);
+  box.checked = !!briefFlags[kind];
+  box.onchange = () => {
+    briefFlags[kind] = box.checked;
+    write(BRIEF_KEY, briefFlags);
+    if (engine && py) refresh();
+  };
+}
+$('send-brief').onclick = () => {
+  const kind = $('brief-kind').value;
+  const text = Core.briefText(kind, briefPayload());
+  if (typeof notices !== 'undefined' && typeof notices.publish === 'function') notices.publish(text);
+  saved.events = [{at: cnDay() + ' ' + cnTime(), text}, ...(saved.events || [])].slice(0, 200);
+  write('monitor', saved);
+  render(saved);
+  $('log').scrollIntoView?.({block: 'nearest'});
+};
+
+/* ---------- 扫描信号追踪 ---------- */
+function renderTracking() {
+  const t = scanTracking;
+  if (!t) { $('tracking-status').textContent = '尚未评估'; $('tracking-stats').innerHTML = ''; $('tracking-list').innerHTML = ''; return; }
+  const st = t.stats || {};
+  $('tracking-status').textContent = '评估于 ' + t.at + ' · 共 ' + (st.total || 0) + ' 条命中';
+  $('tracking-stats').innerHTML = '<p>已了结 '+st.closed+' 条（止盈 '+st.targets+' / 止损 '+st.stops+'）· 胜率 '+
+    (st.closed ? (st.winRate*100).toFixed(1)+'%' : '—')+' · 已了结平均收益 '+(st.avgClosedRet == null ? '—' : st.avgClosedRet+'%')+
+    ' · 未了结 '+(st.open || 0)+' · 无数据 '+(st.nodata || 0)+'</p>'+
+    '<p class="muted">各周期平均收益：' + Object.entries(st.avgHorizon || {}).map(([k,v]) => k+'日 '+(v == null ? '—' : v+'%')).join(' · ') + '</p>';
+  $('tracking-list').innerHTML = (t.picks || []).slice(0, 60).map(p => {
+    const color = p.retPct == null ? '' : (p.retPct >= 0 ? 'up' : 'down');
+    const outcome = {target:'止盈', stop:'止损', open:'未了结', nodata:'无数据'}[p.outcome] || p.outcome;
+    return '<div class="notice"><small>'+escapeHtml(p.entryDay)+'</small><div>'+escapeHtml(p.name)+' '+p.code+
+      ' · '+outcome+(p.retPct == null ? '' : ' <span class="'+color+'">'+(p.retPct>=0?'+':'')+p.retPct+'%</span>')+
+      (p.exitDay ? ' · 退出 '+p.exitDay : '')+' · 最大浮盈 '+(p.maxFavorablePct == null ? '—' : p.maxFavorablePct+'%')+
+      '</div></div>';
+  }).join('') || '<p class="muted">暂无命中记录</p>';
+}
+$('tracking-refresh').onclick = async () => {
+  if (!scanHistory.length) { $('tracking-status').textContent = '暂无历史扫描记录，先完成一次收盘扫描。'; return; }
+  if (!engine || !py) return;
+  $('tracking-refresh').disabled = true;
+  $('tracking-status').textContent = '正在拉取历史 K 线评估…';
+  try {
+    const codes = new Set();
+    for (const h of scanHistory) for (const p of h.picks || []) codes.add(p.code);
+    const barsByCode = {};
+    const list = [...codes];
+    for (let i = 0; i < list.length; i += 4) {
+      await Promise.all(list.slice(i, i + 4).map(async code => {
+        try {
+          const [raw] = await bars(code, true);
+          barsByCode[code] = Core.normalizeBars(raw, symbol(code))
+            .filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.day) && r.high >= r.low);
+        } catch (e) { barsByCode[code] = []; }
+      }));
+    }
+    scanTracking = {at: cnDay() + ' ' + cnTime(), ...Core.evaluateScanPicks(scanHistory, barsByCode)};
+    write(TRACKING_KEY, scanTracking);
+    renderTracking();
+  } catch (e) { $('tracking-status').textContent = '评估失败 · ' + String(e.message || e); }
+  finally { $('tracking-refresh').disabled = false; }
+};
+
+/* ---------- 成交截图导入 ---------- */
+$('pick-trades').onclick = async () => {
+  const button = $('pick-trades'), feedback = $('trade-image-feedback');
+  button.disabled = true;
+  feedback.textContent = '请选择带表头的当日成交截图。';
+  try {
+    if (typeof notices === 'undefined' || !notices.pickHoldingsImage) throw Error('当前设备不支持截图识别');
+    const result = await notices.pickHoldingsImage();
+    if (!result) { feedback.textContent = '已取消选择'; return; }
+    const universe = [...(pool || []), ...(config?.portfolio || []).map(r => [r.code, r.name]), ...watch.map(w => [w.code, w.name])];
+    const {rows, skipped} = Core.readTradesImage(JSON.parse(result), universe);
+    importedTrades = rows.map(r => ({...r, checked: true}));
+    $('trade-image-skipped').textContent = skipped.map(r => r.name + '（' + r.reason + '）').join('、');
+    $('trade-image-rows').innerHTML = importedTrades.map((r, i) =>
+      '<div class="config-row wide" data-import-trade="'+i+'"><label><span><input type="checkbox" data-select '+(r.checked?'checked':'')+'> '+
+      escapeHtml(r.name)+' '+r.code+'</span></label><small>'+'</small>'+
+      '<label>方向<select data-action><option value="BUY"'+(r.action==='BUY'?' selected':'')+'>买入</option><option value="SELL"'+(r.action==='SELL'?' selected':'')+'>卖出</option></select></label>'+
+      '<label>成交价（元）<input data-price type="number" step="0.001" min="0.001" value="'+r.price+'"></label>'+
+      '<label>股数<input data-shares type="number" step="1" min="1" value="'+r.shares+'"></label></div>'
+    ).join('');
+    $('trade-image-error').textContent = '';
+    $('apply-trade-image').disabled = !rows.length;
+    feedback.textContent = '识别到 '+rows.length+' 笔可导入成交，另有 '+skipped.length+' 条需核对。';
+    $('trade-image-preview').showModal();
+  } catch (e) { feedback.textContent = '识别失败 · ' + String(e.message || e); }
+  finally { button.disabled = false; }
+};
+$('cancel-trade-image').onclick = () => $('trade-image-preview').close();
+$('apply-trade-image').onclick = async () => {
+  const cfg = readConfigForm();
+  const holders = [...$('trade-image-rows').querySelectorAll('[data-import-trade]')].filter(el => el.querySelector('[data-select]').checked);
+  if (!holders.length) { $('trade-image-error').textContent = '请至少勾选一笔成交。'; return; }
+  const day = cnDay();
+  let portfolio = cfg.portfolio;
+  const added = [];
+  for (const el of holders) {
+    const r = importedTrades[Number(el.dataset.importTrade)];
+    if (!r) continue;
+    const action = el.querySelector('[data-action]').value;
+    const price = el.querySelector('[data-price]').valueAsNumber, shares = el.querySelector('[data-shares]').valueAsNumber;
+    if (!['BUY','SELL'].includes(action) || !(price > 0) || !Number.isSafeInteger(shares) || shares <= 0) {
+      $('trade-image-error').textContent = r.code + ' 的方向、价格或股数无效。'; return;
+    }
+    const res = Core.applyTrade(portfolio, {code: r.code, name: r.name, action, price, shares, fee: 0, day});
+    if (!res.ok) { $('trade-image-error').textContent = r.code + ' 记入失败 · ' + res.error; return; }
+    portfolio = res.portfolio;
+    added.push({at: day + ' ' + cnTime(), code: r.code, name: res.row.name, action, price, shares, fee: 0, realized: res.realized, note: '截图导入'});
+  }
+  $('apply-trade-image').disabled = true;
+  try {
+    const commit = {portfolio, grid:cfg.grid || {}, halfDays:cfg.halfDays || [], calendar:cfg.calendar};
+    const valid = Core.validateConfig(commit);
+    if (!valid.ok) { $('trade-image-error').textContent = '保存失败 · ' + valid.errors.join('；'); return; }
+    writeConfigOverride({...valid.config, calendar: commit.calendar});
+    trades = [...added, ...trades];
+    write(TRADES_KEY, trades);
+    renderTrades(); renderPendingGrid();
+    $('trade-image-preview').close();
+    renderConfig(configOverride || config);
+    $('trade-image-feedback').textContent = '已记入 ' + added.length + ' 笔成交。';
+    await applyConfig();
+  } catch (e) { $('trade-image-error').textContent = String(e.message || e); }
+  finally { $('apply-trade-image').disabled = false; }
+};
+
+/* ---------- 交易流水导出 ---------- */
+$('export-trades').onclick = async () => {
+  if (typeof notices === 'undefined') return;
+  const csv = Core.tradesCsv(trades);
+  const path = await notices.saveFile('stock-monitor-trades-' + cnDay() + '.csv', csv);
+  $('trade-feedback').textContent = path ? '已导出交易流水 CSV' : '已取消导出';
 };
 
 /* ---------- 统计页 ---------- */
@@ -820,7 +1049,7 @@ $('snapshot-list').onclick = event => {
 $('refresh').onclick=refresh;$('scanButton').onclick=scanDay;
 $('permission').onclick=()=>{if(typeof notices!=='undefined') notices.enable();};
 async function start() {
-  render(saved); renderStats(); renderScanHistory(); renderWatch(); renderPendingGrid(); renderTrades();
+  render(saved); renderStats(); renderScanHistory(); renderWatch(); renderPendingGrid(); renderTrades(); renderTracking();
   config=JSON.parse(await request('config.json'));
   config=Core.mergeConfig(config, configOverride);
   render(saved);
@@ -833,7 +1062,8 @@ async function start() {
   runtime.unpackArchive(await (await fetch('xlsx.zip')).arrayBuffer(),'zip',{extractDir:'/home/pyodide'});
   engine=Object.fromEntries(['analyze','tick','scan','report'].map(name=>[name,runtime.globals.get(name)]));
   pool=JSON.parse(await request('pool.json'));scanner=read(SCANNER_KEY,null);showScan();
-  py=runtime;$('scanButton').disabled=false;$('pick-holdings').disabled=false;
+  fillStockOptions('');
+  py=runtime;$('scanButton').disabled=false;$('pick-holdings').disabled=false;$('pick-trades').disabled=false;
   syncWatchToEngine();
   renderConfig(config);
   await refresh();

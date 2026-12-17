@@ -7,6 +7,7 @@ import { image } from '@kit.ImageKit';
 import { textRecognition } from '@kit.CoreVisionKit';
 import { util } from '@kit.ArkTS';
 import { notificationManager } from '@kit.NotificationKit';
+import { formBindingData, formProvider } from '@kit.FormKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { common, wantAgent } from '@kit.AbilityKit';
 
@@ -54,12 +55,29 @@ interface SignalRule {
   signal: string;
 }
 
+interface BriefRule {
+  kind: string;
+  day: string;
+  time: string;
+  text: string;
+}
+
 interface MonitorRules {
   day: string;
   tradingDay: boolean;
   grid: GridRule[];
   targets: TargetRule[];
   signals: SignalRule[];
+  briefs: BriefRule[];
+}
+
+interface WidgetData {
+  value: string;
+  profit: string;
+  profitPct: string;
+  dayPnl: string;
+  pending: string;
+  updated: string;
 }
 
 interface QuoteItem {
@@ -243,6 +261,7 @@ class MonitorNotices {
   private flags: Map<string, boolean> = new Map();
   private lastAlert: Map<string, number> = new Map();
   private alertedTargets: Set<string> = new Set();
+  private firedBriefs: Set<string> = new Set();
 
   attach(context: common.UIAbilityContext): void {
     this.context = context;
@@ -356,6 +375,9 @@ class MonitorNotices {
       if (!parsed || !Array.isArray(parsed.grid) || !Array.isArray(parsed.targets) || !Array.isArray(parsed.signals)) {
         return;
       }
+      if (!Array.isArray(parsed.briefs)) {
+        parsed.briefs = [];
+      }
       const keys: Set<string> = new Set();
       for (const t of parsed.targets) {
         keys.add(this.targetKey(t));
@@ -366,7 +388,7 @@ class MonitorNotices {
       });
       this.alertedTargets = kept;
       this.rules = parsed;
-      if (parsed.grid.length + parsed.targets.length + parsed.signals.length > 0) {
+      if (parsed.grid.length + parsed.targets.length + parsed.signals.length + parsed.briefs.length > 0) {
         this.startTimer();
         this.ensureContinuousTask();
       }
@@ -378,6 +400,37 @@ class MonitorNotices {
   monitorStatus(): string {
     return JSON.stringify({ day: this.rules?.day || '', tradingDay: this.rules?.tradingDay || false,
       running: this.taskRunning, codes: this.rules?.signals.filter((r: SignalRule) => r.holding).map((r: SignalRule) => r.code) || [] });
+  }
+
+  setWidgetData(json: string): void {
+    if (!this.context || !json) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(json) as WidgetData;
+      if (!parsed || typeof parsed.value !== 'string') {
+        return;
+      }
+      const dir = this.context.filesDir;
+      const file = fileIo.openSync(dir + '/widget-data.json',
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        fileIo.writeSync(file.fd, json);
+      } finally {
+        fileIo.closeSync(file);
+      }
+      let ids: string[] = [];
+      try {
+        ids = JSON.parse(fileIo.readTextSync(dir + '/widget-forms.json')) as string[];
+      } catch (e) {
+        ids = [];
+      }
+      for (const id of ids) {
+        formProvider.updateForm(id, formBindingData.createFormBindingData(parsed)).catch(() => {});
+      }
+    } catch (e) {
+      // 卡片数据写入失败时忽略
+    }
   }
 
   drainReports(): string {
@@ -435,6 +488,7 @@ class MonitorNotices {
     if (weekday === 0 || weekday === 6) {
       return;
     }
+    this.checkBriefs(rules, now, day);
     if (!isTradingWindow(now)) {
       return;
     }
@@ -460,6 +514,27 @@ class MonitorNotices {
       }
     } finally {
       this.checking = false;
+    }
+  }
+
+  private checkBriefs(rules: MonitorRules, now: Date, day: string): void {
+    const clock = cnClockOf(now);
+    for (const b of rules.briefs) {
+      if (!b || b.day !== day || !/^\d{2}:\d{2}$/.test(b.time)) {
+        continue;
+      }
+      const key = b.kind + '-' + day;
+      if (this.firedBriefs.has(key)) {
+        continue;
+      }
+      const due = b.time + ':00';
+      const minutes = Math.min(24 * 60 - 1, Number(b.time.slice(0, 2)) * 60 + Number(b.time.slice(3, 5)) + 20);
+      const end = String(Math.floor(minutes / 60)).padStart(2, '0') + ':' +
+        String(minutes % 60).padStart(2, '0') + ':59';
+      if (clock >= due && clock <= end) {
+        this.firedBriefs.add(key);
+        this.alert(b.text || '定时简报', day + ' ' + clock);
+      }
     }
   }
 
@@ -587,7 +662,7 @@ struct Index {
       .mediaPlayGestureAccess(false)
       .domStorageAccess(true)
       .javaScriptProxy({ object: this.notices, name: 'notices',
-        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports', 'monitorStatus'],
+        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports', 'monitorStatus', 'setWidgetData'],
         asyncMethodList: ['pickHoldingsImage'], controller: this.controller })
       .onInterceptRequest((event) => {
         const result = new WebResourceResponse();
