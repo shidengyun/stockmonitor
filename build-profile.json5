@@ -1,9 +1,24 @@
 {
   "app": {
-    "signingConfigs": [],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "certpath": "/Users/dyshi/.ohos/config/default_StockMonitor_kC51p64mQs_22dpN2PSv1nKME0YheHYNQPTPl-MqoBg=.cer",
+          "keyAlias": "debugKey",
+          "keyPassword": "0000001A7E476243BBEAC94CC8F06C5167771169507BA8B539DA1FE8739858B6FCEEC840638C402082A6",
+          "profile": "/Users/dyshi/.ohos/config/default_StockMonitor_kC51p64mQs_22dpN2PSv1nKME0YheHYNQPTPl-MqoBg=.p7b",
+          "signAlg": "SHA256withECDSA",
+          "storeFile": "/Users/dyshi/.ohos/config/default_StockMonitor_kC51p64mQs_22dpN2PSv1nKME0YheHYNQPTPl-MqoBg=.p12",
+          "storePassword": "0000001A452142A53731CB1B687EB6C7B405C2980A8670A9A2CB7A5C950032BD6A06F37FDD8AC431A8E7"
+        }
+      }
+    ],
     "products": [
       {
         "name": "default",
+        "signingConfig": "default",
         "compatibleSdkVersion": "5.0.0(12)",
         "runtimeOS": "HarmonyOS",
         "targetSdkVersion": "26.0.0"
