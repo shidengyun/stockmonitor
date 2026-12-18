@@ -4,8 +4,10 @@
   const canvas = $('candles');
   const left = 52;
   const right = 6;
-  let stock, history = [], rows = [], selected = 0, generation = 0, days = 60;
-  let minutes = 0;
+  let stock, history = [], rows = [], selected = 0, generation = 0, days = 60, divergences = [];
+  const DEFAULT_MINUTES = 1;
+  let minutes = DEFAULT_MINUTES;
+  let turns = [];
   const averages = [{period:5, key:'ma5', color:'#985018'}, {period:20, key:'ma20', color:'#5659a8'}];
   const overlayColors = {buy:'#a72e32', sl:'#117051', tp:'#985018', grid:'#5659a8'};
 
@@ -57,10 +59,51 @@
 
   function indicatorKind() { return $('chart-indicator') ? $('chart-indicator').value : 'none'; }
 
+  function latestDayBars() {
+    const latestDay = history.at(-1)?.day.slice(0, 10);
+    return history.filter(r => r.day.startsWith(latestDay));
+  }
+  function updateSignals() {
+    turns = [];
+    divergences = [];
+    if (!window.StockCore) return;
+    if (!minutes) {
+      divergences = StockCore.calcDivergence(history);
+      return;
+    }
+    const today = latestDayBars();
+    const cutoff = cnDay() + ' ' + cnTime();
+    const closed = today.filter(r => r.day <= cutoff);
+    const start = history.length - today.length;
+    turns = StockCore.calcIntradayTurns(closed);
+    // 窗口按周期固定，追加第 24 根时不会改写早盘已经确认的背离。
+    divergences = StockCore.calcDivergence(history.slice(0, start + closed.length), {
+      minIndex: start, swing: minutes >= 15 ? 2 : 3
+    });
+  }
+  function shortDay(day) {
+    return minutes ? String(day).slice(5, 16) : String(day).slice(5);
+  }
+  function divergenceSummary() {
+    if (!divergences.length) return '';
+    const last = divergences[divergences.length - 1];
+    return ' · 最近' + last.label + ' ' + shortDay(last.fromDay) + ' → ' + shortDay(last.toDay) +
+      (minutes ? '（' + last.confirmedDay.slice(11, 16) + ' 确认）' : '');
+  }
+
+  function turnDescription(turn) {
+    const pivot = rows[turn.pivot], confirmed = rows[turn.confirmed];
+    const offset = history.length - rows.length;
+    const divergence = divergences.find(d => d.type === turn.type && d.to === offset + turn.pivot);
+    const detail = divergence ? ' · 同一极值' + divergence.label + ' ' + divergence.confirmedDay.slice(11, 16) + ' 确认' : '';
+    return turn.label + ' ' + pivot.day.slice(11, 16) + ' ' + money(turn.price) +
+      ' → ' + confirmed.day.slice(11, 16) + ' 收盘确认 ' + money(turn.close) + detail;
+  }
+
   function drawIndicator(kind, ctx, width, step, x) {
     const area = $('indicator');
     if (!area) return;
-    if (!kind || kind === 'none' || kind === 'BOLL' || minutes) { area.hidden = true; return; }
+    if (!kind || kind === 'none' || kind === 'BOLL') { area.hidden = true; return; }
     area.hidden = false;
     const cw = area.clientWidth || width || 320, ch = area.clientHeight || 90;
     const ratio = window.devicePixelRatio || 1;
@@ -129,14 +172,16 @@
     const day = followLatest ? undefined : rows[selected]?.day;
     days = value;
     const latestDay = history.at(-1)?.day.slice(0,10);
-    rows = minutes ? history.filter(r => r.day.startsWith(latestDay)) : history.slice(-days);
+    rows = minutes ? latestDayBars() : history.slice(-days);
     for (const button of $('chart-period').querySelectorAll('button')) {
       button.setAttribute('aria-pressed', Number(button.dataset.days) === days);
     }
     if (!rows.length) return;
-    $('chart-status').textContent = minutes
+    $('chart-status').textContent = (minutes
       ? latestDay+' · '+minutes+' 分钟 K 线 · 共 '+rows.length+' 根 · 按周期结束时间标记'
-      : '共 '+rows.length+' 个交易日 · 点选查看当日数据';
+      : '共 '+rows.length+' 个交易日 · 点选查看当日数据') + divergenceSummary();
+    const lastTurn = turns.at(-1);
+    if (lastTurn) $('chart-status').textContent += ' · 最近' + turnDescription(lastTurn);
     const index = rows.findIndex(r => r.day === day);
     select(index < 0 ? rows.length - 1 : index);
   }
@@ -242,6 +287,37 @@
       ctx.fillText(l.label, width - right - 2, y - 2);
       ctx.textAlign = 'left';
     }
+    const offset = history.length - rows.length;
+    for (const div of divergences) {
+      const a = div.from - offset, b = div.to - offset;
+      if (a < 0 || b < 0 || a >= rows.length || b >= rows.length) continue;
+      const top = div.type === 'top';
+      const y1 = priceY(top ? rows[a].high : rows[a].low);
+      const y2 = priceY(top ? rows[b].high : rows[b].low);
+      ctx.strokeStyle = top ? '#157454' : '#b33639';
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(x(a), y1);
+      ctx.lineTo(x(b), y2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.textAlign = 'center';
+      ctx.fillText(div.label, x(b), Math.max(12, Math.min(146, top ? y2 - 5 : y2 + 13)));
+      ctx.textAlign = 'left';
+    }
+    for (const turn of turns) {
+      const color = turn.type === 'top' ? '#157454' : '#b33639';
+      const px = x(turn.pivot), py = priceY(turn.price);
+      const cx = x(turn.confirmed), cy = priceY(turn.close);
+      line(px, py, cx, cy, color);
+      ctx.fillStyle = color;
+      ctx.fillRect(px - 2, py - 2, 4, 4);
+      ctx.textAlign = 'center';
+      ctx.fillText(turn.type === 'top' ? '落' : '升', cx,
+        Math.max(12, Math.min(155, cy + (turn.type === 'top' ? 12 : -5))));
+    }
     drawIndicator(indicatorKind(), ctx, width, step, x);
   }
 
@@ -258,6 +334,18 @@
     $('next-bar').disabled = selected === rows.length - 1;
     const fields = [['开盘', money(r.open)], ['最高', money(r.high)], ['最低', money(r.low)],
       [intraday ? '最新' : '收盘', money(r.close)], ['成交量（万股）', money(r.volume / 10000)]];
+    const offset = history.length - rows.length;
+    const hits = divergences.filter(d => d.to - offset === selected);
+    if (hits.length) fields.push(['背离', hits.map(d => d.label + '（起点 ' + shortDay(d.fromDay) + '）').join('、')]);
+    if (minutes && hits.length) fields.push(['背离确认', hits.map(d => d.confirmedDay.slice(11, 16)).join('、')]);
+    if (minutes) {
+      for (const d of divergences.filter(d => d.confirmed - offset === selected)) {
+        fields.push(['确认背离', d.label + '（极值 ' + d.toDay.slice(11, 16) + '）']);
+      }
+      for (const turn of turns.filter(t => t.pivot === selected || t.confirmed === selected)) {
+        fields.push([turn.pivot === selected ? '转折极值' : '转折确认', turnDescription(turn)]);
+      }
+    }
     $('bar-data').innerHTML = fields.map(([label, value]) => '<div><dt>'+label+'</dt><dd>'+value+'</dd></div>').join('');
     draw();
   }
@@ -321,6 +409,7 @@
       const followLatest = !rows.length || selected === rows.length - 1;
       history = data;
       calculateAverages(history);
+      updateSignals();
       fillSimForm();
       $('chart-body').hidden = false;
       setPeriod(days, followLatest);
@@ -338,11 +427,31 @@
     button.hidden = false;
     button.textContent = watched ? '移出自选' : '加入自选';
   }
-  document.addEventListener('click', event => {
-    if (dialog.open) return;
-    const button = event.target.closest('[data-stock]');
-    if (!button) return;
-    const code = button.dataset.stock;
+  function heldStocks() {
+    const stocks = saved.portfolio?.stocks;
+    if (Array.isArray(stocks) && stocks.length) return stocks.filter(r => r && r.code);
+    const cfg = config?.portfolio;
+    return Array.isArray(cfg) ? cfg.filter(r => r && r.code && Number(r.shares) > 0) : [];
+  }
+  function renderStockSwitch() {
+    const box = $('stock-switch');
+    if (!box) return;
+    const list = heldStocks();
+    const index = list.findIndex(r => r.code === stock?.code);
+    const show = list.length > 1 || (list.length === 1 && index < 0);
+    box.hidden = !show;
+    if (!show) return;
+    $('stock-switch-pos').textContent = (index < 0 ? '—' : (index + 1)) + ' / ' + list.length;
+  }
+  function switchStock(step) {
+    const list = heldStocks();
+    if (!list.length || !stock) return;
+    const index = list.findIndex(r => r.code === stock.code);
+    const next = index < 0 ? (step > 0 ? 0 : list.length - 1) : (index + step + list.length) % list.length;
+    if (list[next].code === stock.code) return;
+    openStock(list[next].code);
+  }
+  function openStock(code) {
     const held = (saved.portfolio?.stocks || config?.portfolio || []).find(r => r.code === code);
     const watched = (window.StockApp ? (saved.watchRows || []).find(r => r.code === code) : null) || null;
     if (held) {
@@ -365,9 +474,22 @@
     $('target-feedback').textContent = '';
     updateWatchButton();
     renderTargets();
-    dialog.showModal();
+    renderStockSwitch();
     load();
+  }
+  document.addEventListener('click', event => {
+    if (dialog.open) return;
+    const button = event.target.closest('[data-stock]');
+    if (!button) return;
+    minutes = DEFAULT_MINUTES;
+    if ($('chart-kind')) $('chart-kind').value = String(DEFAULT_MINUTES);
+    if ($('chart-indicator')) $('chart-indicator').value = 'MACD';
+    if ($('chart-period')) $('chart-period').hidden = true;
+    dialog.showModal();
+    openStock(button.dataset.stock);
   });
+  $('prev-stock').onclick = () => switchStock(-1);
+  $('next-stock').onclick = () => switchStock(1);
   $('toggle-watch').onclick = () => {
     if (!stock || !window.StockApp) return;
     StockApp.toggleWatch(stock.code, stock.name);
@@ -380,6 +502,7 @@
     const followLatest = selected === rows.length - 1;
     if (mergeQuote(history, saved.quotes[stock.code], cnDay())) {
       calculateAverages(history);
+      updateSignals();
       setPeriod(days, followLatest);
     }
   });

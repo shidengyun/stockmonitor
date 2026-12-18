@@ -1,13 +1,14 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <title>持仓监控</title><link rel="stylesheet" href="screen.css"><main>
-<header><div><small>A 股 · 持仓组合</small><h1>持仓监控</h1></div><button id="refresh" disabled>刷新行情</button></header>
-<section class="summary"><label>持仓总市值（元）</label><strong id="value">—</strong><span id="profit">等待行情</span><div id="day-pnl"></div></section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
+<header><div><small>A 股与港股</small><h1>持仓监控</h1></div><button id="refresh" disabled>刷新行情</button></header>
+<section class="summary"><label>A 股持仓市值（人民币元）</label><strong id="value">—</strong><span id="profit">等待行情</span><div id="day-pnl"></div></section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
 <nav><button data-page="positions" aria-pressed="true">持仓</button><button data-page="watch">自选</button><button data-page="events">提醒</button><button data-page="trades">交易</button><button data-page="scan">扫描</button><button data-page="stats">统计</button><button data-page="config">配置</button></nav>
 <section id="positions">
-<label class="position-order">持仓排序<select id="position-order">
+<label class="position-order">A 股持仓排序<select id="position-order">
   <option value="default">默认顺序</option><option value="gain">当日盈利优先</option>
   <option value="loss">当日亏损优先</option><option value="weight">持仓占比从高到低</option>
-</select></label><div id="position-list"></div></section>
+</select></label><div id="position-list"></div>
+<div id="hk-positions" hidden><h2>港股持仓</h2><div id="hk-position-list"></div></div></section>
 <section id="watch" hidden>
 <h2>自选股</h2><p>自选股不持仓，但同样计算策略信号与到价提醒。</p>
 <form id="watch-form" class="inline-form">
@@ -16,7 +17,7 @@
   <button>添加自选</button>
 </form><p id="watch-feedback" role="status"></p><div id="watch-list"></div>
 </section>
-<section id="events" hidden><button id="permission">开启系统通知</button><button id="preview-alert">预览到价提醒</button><label class="sound-setting"><input type="checkbox" id="alert-sound"> 到价时播放提示音</label><audio id="alert-tone" preload="auto" src="price-alert.wav"></audio><p>交易时段保持应用在前台，每 60 秒检查一次行情；开启系统通知后，切到后台或锁屏时也会按阈值每 60 秒检查并提醒。</p><h2>定时简报</h2><label class="sound-setting"><input type="checkbox" id="brief-premarket"> 09:25 盘前简报</label><label class="sound-setting"><input type="checkbox" id="brief-noon"> 11:35 午盘简报</label><label class="sound-setting"><input type="checkbox" id="brief-close"> 15:05 收盘简报</label><p class="config-actions"><select id="brief-kind"><option value="premarket">盘前</option><option value="noon">午盘</option><option value="close">收盘</option></select><button id="send-brief" type="button">发送当前简报</button></p><h2>自定义到价提醒</h2><div id="all-targets"></div><h2>触发记录</h2><div id="log"></div></section>
+<section id="events" hidden><button id="permission">开启系统通知</button><button id="preview-alert">预览到价提醒</button><label class="sound-setting"><input type="checkbox" id="alert-sound"> 到价时播放提示音</label><audio id="alert-tone" preload="auto" src="price-alert.wav"></audio><p>交易时段保持应用在前台，每 60 秒检查一次行情；已设网格的持仓还会按已收盘的 1 分钟 K 线提示冲高回落、探底拉升，以及触及格价后收回的情况。此类提示可在触发记录中查看。开启系统通知后，后台监控运行时也会提醒。</p><h2>定时简报</h2><label class="sound-setting"><input type="checkbox" id="brief-premarket"> 09:25 盘前简报</label><label class="sound-setting"><input type="checkbox" id="brief-noon"> 11:35 午盘简报</label><label class="sound-setting"><input type="checkbox" id="brief-close"> 15:05 收盘简报</label><p class="config-actions"><select id="brief-kind"><option value="premarket">盘前</option><option value="noon">午盘</option><option value="close">收盘</option></select><button id="send-brief" type="button">发送当前简报</button></p><h2>自定义到价提醒</h2><div id="all-targets"></div><h2>触发记录</h2><div id="log"></div></section>
 <section id="trades" hidden>
 <h2>待确认网格提醒</h2><p>选择提醒后，按券商实际成交价、股数和费用记账。</p><div id="pending-grid"></div><p><button id="pick-trades" type="button" disabled>从成交截图导入</button></p><p id="trade-image-feedback" role="status"></p>
 <dialog id="trade-image-preview" aria-labelledby="trade-image-title"><h2 id="trade-image-title">核对截图成交</h2><p>勾选要记入的交易，可直接修正价格与股数。确认后将更新持仓并写入交易流水。</p><div id="trade-image-rows"></div><p id="trade-image-skipped"></p><p id="trade-image-error" role="status"></p><button type="button" id="apply-trade-image">确认记入</button> <button type="button" id="cancel-trade-image">取消</button></dialog>
@@ -69,6 +70,7 @@
 </main>
 <dialog id="stock-detail" aria-labelledby="stock-name">
   <header><div><small id="stock-code"></small><h2 id="stock-name"></h2></div><button id="close-chart">返回持仓</button></header>
+  <div id="stock-switch" hidden><button id="prev-stock" type="button" aria-label="上一只持仓">‹ 上一只</button><span id="stock-switch-pos"></span><button id="next-stock" type="button" aria-label="下一只持仓">下一只 ›</button></div>
   <p id="stock-position"></p>
   <p><button id="toggle-watch" hidden>加入自选</button></p>
   <details id="target-settings"><summary>设置到价提醒</summary>
@@ -84,11 +86,11 @@
     <div id="stock-targets"></div><p id="target-feedback" role="status"></p>
   </details>
   <div class="chart-heading"><label class="chart-kind">技术指标<select id="chart-indicator">
-    <option value="none">无</option><option value="BOLL">BOLL</option><option value="MACD">MACD</option><option value="KDJ">KDJ</option><option value="RSI">RSI</option>
+    <option value="none">无</option><option value="BOLL">BOLL</option><option value="MACD" selected>MACD</option><option value="KDJ">KDJ</option><option value="RSI">RSI</option>
   </select></label><label class="chart-kind">K 线周期<select id="chart-kind">
-    <option value="0">日 K 线</option><option value="1">1 分钟</option><option value="5">5 分钟</option>
+    <option value="1" selected>1 分钟</option><option value="0">日 K 线</option><option value="5">5 分钟</option>
     <option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">60 分钟</option>
-  </select></label><div id="chart-period" role="group" aria-label="显示的交易日数">
+  </select></label><div id="chart-period" role="group" aria-label="显示的交易日数" hidden>
     <button data-days="20" aria-pressed="false">20 日</button>
     <button data-days="60" aria-pressed="true">60 日</button>
     <button data-days="120" aria-pressed="false">120 日</button>

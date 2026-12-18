@@ -53,7 +53,9 @@ for cells in rows:
                       step_dynamic=step == 0, shares_per_grid=shares,
                       max_buy_grid=int(row.get('最大买入格') or 3), max_sell_grid=int(row.get('最大卖出格') or 3))
 saved = json.loads((desktop/'grid_status.json').read_text())
-(assets/'config.json').write_text(json.dumps(dict(portfolio=portfolio, grid=grid,
-    state={c:s for c,s in saved.items() if c in grid}), ensure_ascii=False))
+config_path = assets / 'config.json'
+config = json.loads(config_path.read_text()) if config_path.exists() else {}
+config.update(portfolio=portfolio, grid=grid, state={c:s for c,s in saved.items() if c in grid})
+config_path.write_text(json.dumps(config, ensure_ascii=False))
 names = {r['code']:r['name'] for r in csv.DictReader((desktop/'stock_pool_allA_名称.csv').open())}
 (assets/'pool.json').write_text(json.dumps([[c,names.get(c,c)] for c in (desktop/'stock_pool_allA.txt').read_text().split()], ensure_ascii=False))

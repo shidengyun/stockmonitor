@@ -1,3 +1,4 @@
+import stockCore from '../../resources/rawfile/core.js';
 import { webview } from '@kit.ArkWeb';
 import { http } from '@kit.NetworkKit';
 
@@ -86,6 +87,11 @@ interface QuoteItem {
   stamp: string;
 }
 
+interface MinuteReportBatch {
+  through: string;
+  records: ReportItem[];
+}
+
 interface ReportItem {
   at: string;
   text: string;
@@ -133,6 +139,9 @@ function remoteTargets(path: string): RemoteTarget[] {
   const symbol = parts[2];
   if (!symbol || parts.length !== 3) {
     return [];
+  }
+  if (kind === 'hkquote' && /^\d{5}$/.test(symbol)) {
+    return [{ url: 'https://hq.sinajs.cn/list=rt_hk' + symbol, referer: 'https://finance.sina.com.cn/' }];
   }
   if (kind === 'quote' && symbol.split(',').length <= 20 && symbol.split(',').every((s: string) => symbolPattern.test(s))) {
     return [
@@ -256,6 +265,10 @@ class MonitorNotices {
   private rules: MonitorRules | null = null;
   private timerId: number = -1;
   private checking: boolean = false;
+  private checkingMinutes: boolean = false;
+  private minuteCursor: Map<string, string> = new Map();
+  private gridSince: Map<string, string> = new Map();
+  private notificationId: number = Math.floor(Date.now() / 1000);
   private taskRunning: boolean = false;
   private reports: ReportItem[] = [];
   private flags: Map<string, boolean> = new Map();
@@ -363,7 +376,7 @@ class MonitorNotices {
 
   publish(text: string): void {
     notificationManager.publish({
-      id: Math.floor(Date.now() / 1000),
+      id: ++this.notificationId,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: '持仓监控', text: text.substring(0, 450) } }
     }).catch(() => {});
@@ -387,6 +400,14 @@ class MonitorNotices {
         if (keys.has(k)) { kept.add(k); }
       });
       this.alertedTargets = kept;
+      const now = cnNow();
+      for (const g of parsed.grid) {
+        const previous = this.rules?.grid.find((r: GridRule) => r.code === g.code);
+        if (parsed.day !== this.rules?.day || !previous ||
+          previous.buyPrice !== g.buyPrice || previous.sellPrice !== g.sellPrice) {
+          this.gridSince.set(g.code, cnDayOf(now) + ' ' + cnClockOf(now));
+        }
+      }
       this.rules = parsed;
       if (parsed.grid.length + parsed.targets.length + parsed.signals.length + parsed.briefs.length > 0) {
         this.startTimer();
@@ -506,14 +527,47 @@ class MonitorNotices {
     if (unique.length === 0) {
       return;
     }
+    this.checkMinutes(rules, now);
     this.checking = true;
     try {
       const quotes = await this.fetchQuotes(unique);
-      if (quotes.size > 0 && this.rules === rules) {
-        this.evaluate(rules, quotes, now);
+      if (quotes.size > 0 && this.rules?.day === day && this.rules.tradingDay) {
+        this.evaluate(this.rules, quotes, now);
       }
     } finally {
       this.checking = false;
+    }
+  }
+
+  private async checkMinutes(rules: MonitorRules, now: Date): Promise<void> {
+    if (this.checkingMinutes || !rules.grid.length) return;
+    this.checkingMinutes = true;
+    const until = rules.day + ' ' + cnClockOf(now);
+    // 启动时只提示最近两分钟，此后以各股实际收到的最后一根为游标。
+    const initial = new Date(now.getTime() - 120000);
+    const floor = rules.day + ' ' + cnClockOf(initial);
+    try {
+      for (let i = 0; i < rules.grid.length; i += 3) {
+        await Promise.all(rules.grid.slice(i, i + 3).map(async (rule: GridRule) => {
+          try {
+            const target = remoteTargets('api/minute1/' + symbolOf(rule.code))[0];
+            const body = await fetchMarketText(target.url, target.referer);
+            const current = this.rules?.grid.find((g: GridRule) => g.code === rule.code);
+            if (!body || !current || this.rules?.day !== rules.day || !this.rules.tradingDay) return;
+            const cursor = this.minuteCursor.get(rule.code) || '';
+            const after = cursor.startsWith(rules.day) ? cursor : floor;
+            const batch: MinuteReportBatch = stockCore.gridMinuteReports(JSON.parse(body), current,
+              until, after, this.gridSince.get(rule.code) || until);
+            if (batch.through <= after) return;
+            this.minuteCursor.set(rule.code, batch.through);
+            for (const record of batch.records) this.alert(record.text, record.at);
+          } catch (e) {
+            // 单股分钟源失败时保留游标，下一轮补查。
+          }
+        }));
+      }
+    } finally {
+      this.checkingMinutes = false;
     }
   }
 
@@ -637,7 +691,7 @@ class MonitorNotices {
       this.reports.shift();
     }
     notificationManager.publish({
-      id: Math.floor(Date.now() / 1000),
+      id: ++this.notificationId,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
         normal: { title: '持仓监控 · 后台', text: text.substring(0, 450) } }
     }).catch(() => {});

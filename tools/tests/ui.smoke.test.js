@@ -71,6 +71,10 @@ test('app.js 启动与渲染冒烟', async () => {
       dispatchEvent() {}
     },
     fetch: async url => {
+      if (url === 'api/hkquote/00981') {
+        const body = Buffer.from('var hq_str_rt_hk00981="SMIC,SMIC,51.05,50.1,51.05,51.05,51.05,0.95,1.896,51,51.05,14345050,281000,72.684,0,93,41.06,2026/12/18,09:20:17";');
+        return {ok: true, arrayBuffer: async () => body};
+      }
       const file = path.join(RAW, url);
       if (!fs.existsSync(file)) return {ok: false, status: 404};
       const buf = fs.readFileSync(file);
@@ -91,6 +95,11 @@ test('app.js 启动与渲染冒烟', async () => {
   vm.runInContext(fs.readFileSync(path.join(RAW, 'app.js'), 'utf8'), context, {filename: 'app.js'});
   await new Promise(r => setTimeout(r, 30));
 
+  assert.match(listed('hk-position-list').innerHTML, /中芯国际.*00981\.HK.*500 股.*56\.811 港元.*28,405\.50 港元/);
+  assert.equal(listed('hk-positions').hidden, false);
+  assert.match(listed('hk-position-list').innerHTML, /市值 25,525.00 港元/);
+  assert.match(listed('hk-position-list').innerHTML, /浮动盈亏 -2,880.50 港元/);
+  assert.match(listed('hk-position-list').innerHTML, /2026-12-18 09:20:17/);
   assert.match(listed('position-list').innerHTML, /立讯精密/);
   assert.match(listed('position-list').innerHTML, /模拟网格累计收益 800\.00/);
   assert.match(listed('watch-list').innerHTML, /京东方A/);
@@ -145,6 +154,12 @@ test('app.js 启动与渲染冒烟', async () => {
   listed('dismiss-alert').onclick();
   await context.StockApp.refresh();
   assert.equal(listed('price-alert').open,false);
+
+  reports.push({at:'2026-12-17 10:05:00',text:'立讯精密 002475 · 冲高回落（1 分钟）10:04 极值 48.00 → 10:05 收盘确认 47.50'});
+  await context.StockApp.refresh();
+  assert.equal(listed('price-alert').open,true);
+  assert.match(listed('price-alert-list').children[0].textContent,/冲高回落/);
+  listed('dismiss-alert').onclick();
 
   // 走前台行情刷新入口，验证策略结果会在当前页面直接弹出。
   context.Event = class { constructor(type) { this.type=type; } };

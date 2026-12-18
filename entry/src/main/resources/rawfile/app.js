@@ -113,7 +113,46 @@ function openingFor(cache,day) {
   if (!day || cache.marketDay!==day) return undefined;
   return snapshots.find(s=>s.day===cache.previousDay)?.closingShares;
 }
+const hkQuotes = read('hk-quotes', {});
+const hkStatus = new Map();
+let hkRefreshing = false;
+function renderHkPositions() {
+  const holdings = config?.hkPortfolio || [];
+  $('hk-positions').hidden = !holdings.length;
+  $('hk-position-list').innerHTML = holdings.map(r => {
+    const quote = hkQuotes[r.code];
+    const pnl = quote && (quote.price - r.cost) * r.shares;
+    const valuation = quote ? '<p>现价 '+quote.price+' 港元 · 市值 '+money(quote.price*r.shares)+' 港元</p>'+
+      '<p class="'+(pnl >= 0 ? 'up' : 'down')+'">浮动盈亏 '+Core.signedMoney(pnl)+' 港元（'+
+      ((quote.price/r.cost-1)*100).toFixed(2)+'%）</p>' : '';
+    const status = hkStatus.get(r.code) || (quote ? '上次报价' : '等待行情');
+    return '<article><b>'+escapeHtml(r.name)+'</b> <small>'+escapeHtml(r.code)+'.HK</small>'+
+      '<p>'+r.shares+' 股 · 每股成本 '+r.cost+' 港元</p><p>持仓成本 '+money(r.shares*r.cost)+' 港元</p>'+
+      valuation+'<p>'+status+(quote ? ' · 新浪 '+escapeHtml(quote.stamp)+'（香港时间）' : '')+'</p></article>';
+  }).join('');
+}
+
+async function refreshHkQuotes() {
+  if (hkRefreshing || document.hidden || !config?.hkPortfolio?.length) return;
+  hkRefreshing = true;
+  try {
+    await Promise.all(config.hkPortfolio.map(async ({code}) => {
+      try {
+        const quote = Core.parseHkQuote(await request('api/hkquote/'+code, 'gbk'), code);
+        if (!quote || (hkQuotes[code] && quote.stamp < hkQuotes[code].stamp)) throw Error();
+        hkQuotes[code] = quote;
+        hkStatus.set(code, '最新报价');
+      } catch {
+        hkStatus.set(code, hkQuotes[code] ? '刷新失败 · 上次报价' : '暂无有效报价');
+      }
+    }));
+    renderHkPositions();
+    write('hk-quotes', hkQuotes);
+  } finally { hkRefreshing = false; }
+}
+
 function render(cache) {
+  renderHkPositions();
   const p = cache.portfolio;
   const stocks = p ? p.stocks : config?.portfolio.filter(row => row.shares > 0);
   if (!stocks) return;
@@ -320,6 +359,10 @@ function showBackgroundReports() {
   write('monitor',saved);
   const messages = [], types = [];
   for (const record of records) {
+    if (/ · (?:冲高回落|探底拉升)（1 分钟）| · 网格盘中触价 · /.test(record.text)) {
+      messages.push(record.at + ' · ' + record.text);
+      continue;
+    }
     const match = record.text.match(/ (\d{6}) · (止损|止盈)提醒：/);
     if (match && exitPopupAllowed(match[1],match[2],record.at)) {
       types.push(match[2]); messages.push(record.at+' · '+record.text);
@@ -1046,13 +1089,16 @@ $('snapshot-list').onclick = event => {
   renderStats();
 };
 
-$('refresh').onclick=refresh;$('scanButton').onclick=scanDay;
+$('refresh').onclick=()=>{ void refreshHkQuotes(); void refresh(); };$('scanButton').onclick=scanDay;
 $('permission').onclick=()=>{if(typeof notices!=='undefined') notices.enable();};
 async function start() {
   render(saved); renderStats(); renderScanHistory(); renderWatch(); renderPendingGrid(); renderTrades(); renderTracking();
   config=JSON.parse(await request('config.json'));
   config=Core.mergeConfig(config, configOverride);
   render(saved);
+  void refreshHkQuotes();
+  setInterval(refreshHkQuotes, 60000);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden) void refreshHkQuotes();});
   $('status').textContent='正在加载策略引擎…';
   const runtime=await loadPyodide({indexURL:location.origin+'/runtime/'});
   $('status').textContent='正在加载策略依赖…';

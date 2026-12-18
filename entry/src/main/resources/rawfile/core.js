@@ -11,6 +11,18 @@
     return (/^[569]/.test(code) ? 'sh' : /^[48]/.test(code) ? 'bj' : 'sz') + code;
   }
 
+  function parseHkQuote(text, code) {
+    const match = /hq_str_rt_hk(\d{5})="([^"]*)"/.exec(text);
+    if (!match || match[1] !== code) return null;
+    const fields = match[2].split(',');
+    const price = Number(fields[6]);
+    const day = (fields[17] || '').replaceAll('/', '-');
+    const time = fields[18] || '';
+    if (!(price > 0) || !Number.isFinite(price) || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time)) return null;
+    return {price, stamp: day + ' ' + time};
+  }
+
   function chunk(list, size) {
     const out = [];
     const arr = Array.isArray(list) ? list : [];
@@ -244,6 +256,7 @@
       calendar: base?.calendar && typeof base.calendar === 'object' && !Array.isArray(base.calendar)
         ? base.calendar : {holidays: [], workdays: []}
     };
+    if (Array.isArray(base?.hkPortfolio)) cfg.hkPortfolio = base.hkPortfolio;
     if (base && base.state) cfg.state = base.state;
     if (override && typeof override === 'object' && Array.isArray(override.portfolio) &&
       override.grid && typeof override.grid === 'object' && !Array.isArray(override.grid)) {
@@ -692,6 +705,164 @@
     return out;
   }
 
+  // 输入为同一交易日、按时间排序的已收盘分钟 K 线。上下行使用对称规则。
+  function calcIntradayTurns(bars) {
+    if (!Array.isArray(bars) || bars.length < 2) return [];
+    const turns = [];
+    for (const top of [true, false]) {
+      // 镜像低点后，两种方向都可以用“从起点走高，再跌破极值 K 线下沿”判定。
+      let base = null, pivot = -1, peak, boundary, pullback;
+      const ranges = [];
+      for (let i = 0; i < bars.length; i++) {
+        const b = bars[i];
+        if (!b || ![b.open, b.high, b.low, b.close].every(Number.isFinite) ||
+            b.low <= 0 || b.low > Math.min(b.open, b.close) || b.high < Math.max(b.open, b.close) ||
+            b.volume === 0) continue;
+        const high = top ? b.high : -b.low, low = top ? b.low : -b.high;
+        const close = top ? b.close : -b.close;
+        if (base === null) base = top ? b.open : -b.open;
+        const typical = ranges.length ? ranges.reduce((sum, v) => sum + v, 0) / ranges.length : 0;
+        const impulse = Math.max(Math.abs(base) * 0.005, 1.5 * typical);
+        if ((pivot < 0 && high - base >= impulse) || (pivot >= 0 && high > peak)) {
+          pivot = i;
+          peak = high;
+          boundary = low;
+          pullback = Math.max(Math.abs(peak) * 0.003, typical);
+        } else if (pivot >= 0 && close < boundary && peak - close >= pullback) {
+          turns.push({type: top ? 'top' : 'bottom', label: top ? '冲高回落' : '探底拉升',
+            pivot, confirmed: i, price: Math.abs(peak), close: b.close});
+          pivot = -1;
+          base = low;
+        }
+        // 同一根内高低出现的先后未知，起点只供后续 K 线使用。
+        if (pivot < 0) base = Math.min(base, low);
+        ranges.push(b.high - b.low);
+        if (ranges.length > 8) ranges.shift();
+      }
+    }
+    return turns.sort((a, b) => a.confirmed - b.confirmed);
+  }
+
+  // 分钟行情的时间是周期结束时间。历史极值仅作触价观察，不推断成交。
+  function gridMinuteReports(raw, rule, until, after, targetsSince) {
+    const day = until.slice(0, 10);
+    const bars = (Array.isArray(raw) ? raw : []).filter(b => b && typeof b.day === 'string' &&
+      b.day.startsWith(day + ' ') && b.day <= until).map(b => ({
+      day: b.day, open: Number(b.open), high: Number(b.high), low: Number(b.low),
+      close: Number(b.close), volume: Number(b.volume)
+    })).filter(b => [b.open, b.high, b.low, b.close, b.volume].every(Number.isFinite) &&
+      b.low > 0 && b.volume > 0 && b.low <= Math.min(b.open, b.close) && b.high >= Math.max(b.open, b.close))
+      .sort((a, b) => a.day.localeCompare(b.day));
+    const records = [];
+    const prefix = rule.name + ' ' + rule.code + ' · ';
+    for (const t of calcIntradayTurns(bars)) {
+      const at = bars[t.confirmed].day;
+      if (at <= after) continue;
+      records.push({at, text: prefix + t.label + '（1 分钟）' + bars[t.pivot].day.slice(11, 16) +
+        ' 极值 ' + t.price.toFixed(2) + ' → ' + at.slice(11, 16) + ' 收盘确认 ' + t.close.toFixed(2)});
+    }
+    for (let i = 0; i < bars.length; i++) {
+      const b = bars[i], prev = bars[i - 1];
+      if (b.day <= after) continue;
+      const start = new Date(Date.parse(b.day.replace(' ', 'T') + 'Z') - 60000);
+      if (!Number.isFinite(start.getTime()) || start.toISOString().slice(0, 19).replace('T', ' ') < targetsSince) continue;
+      for (const sell of [true, false]) {
+        const price = sell ? rule.sellPrice : rule.buyPrice;
+        if (!(price > 0)) continue;
+        const touched = sell ? (!prev || prev.high < price) && b.high >= price && b.close < price :
+          (!prev || prev.low > price) && b.low <= price && b.close > price;
+        if (touched) records.push({at: b.day, text: prefix + '网格盘中触价 · ' +
+          (sell ? '卖格' : '买格') + ' ' + price.toFixed(2) + '，' + b.day.slice(11, 16) +
+          (sell ? ' 最高 ' : ' 最低 ') + (sell ? b.high : b.low).toFixed(2) + '，收盘 ' + b.close.toFixed(2)});
+      }
+    }
+    return {through: bars.at(-1)?.day || '', records: records.sort((a, b) => a.at.localeCompare(b.at))};
+  }
+
+  /* MACD 背离：相邻摆动高/低点中，价格创新高（新低）而 DIF 未创新高（新低）。
+     返回按发生顺序排列的背离列表，from/to 为原始 K 线下标，可用于分钟线或日线。 */
+  function calcDivergence(bars, options) {
+    const list = Array.isArray(bars) ? bars : [];
+    const opt = options && typeof options === 'object' ? options : {};
+    const swing = Number.isInteger(opt.swing) && opt.swing > 0 ? opt.swing : 3;
+    const minGap = Number.isInteger(opt.minGap) && opt.minGap > 0 ? opt.minGap : 2 * swing + 1;
+    const minIndex = Number.isInteger(opt.minIndex) && opt.minIndex >= 0 ? opt.minIndex : 26;
+    const valid = [];
+    list.forEach((b, idx) => {
+      if (!b || typeof b !== 'object') return;
+      const high = Number(b.high), low = Number(b.low), close = Number(b.close);
+      if (![high, low, close].every(Number.isFinite)) return;
+      valid.push({idx, day: String(b.day ?? ''), high, low, close});
+    });
+    const n = valid.length;
+    if (n < 2 * swing + 2) return [];
+    const ind = calcIndicators(valid);
+    const dif = ind.map(r => r.dif === null || r.dif === undefined ? NaN : Number(r.dif));
+    const isPivotHigh = i => {
+      const v = valid[i].high;
+      for (let j = i - swing; j <= i + swing; j++) {
+        if (j === i) continue;
+        if (j < i ? !(v > valid[j].high) : !(v >= valid[j].high)) return false;
+      }
+      return true;
+    };
+    const isPivotLow = i => {
+      const v = valid[i].low;
+      for (let j = i - swing; j <= i + swing; j++) {
+        if (j === i) continue;
+        if (j < i ? !(v < valid[j].low) : !(v <= valid[j].low)) return false;
+      }
+      return true;
+    };
+    const difExtreme = (i, top) => {
+      let best = NaN;
+      for (let j = Math.max(0, i - swing); j <= Math.min(n - 1, i + swing); j++) {
+        const v = dif[j];
+        if (!Number.isFinite(v)) continue;
+        if (Number.isNaN(best) || (top ? v > best : v < best)) best = v;
+      }
+      return best;
+    };
+    const out = [];
+    let refHigh = -1, refLow = -1;
+    for (let i = swing; i <= n - 1 - swing; i++) {
+      if (i < minIndex) continue;
+      if (isPivotHigh(i)) {
+        if (refHigh < 0) refHigh = i;
+        else if (i - refHigh >= minGap) {
+          const d0 = difExtreme(refHigh, true), d1 = difExtreme(i, true);
+          if (valid[i].high > valid[refHigh].high && Number.isFinite(d0) && Number.isFinite(d1) && d1 < d0) {
+            out.push({type: 'top', label: '顶背离', from: valid[refHigh].idx, to: valid[i].idx,
+              fromDay: valid[refHigh].day, toDay: valid[i].day,
+              confirmed: valid[i + swing].idx, confirmedDay: valid[i + swing].day,
+              priceFrom: valid[refHigh].high, priceTo: valid[i].high,
+              difFrom: roundTo(d0, 4), difTo: roundTo(d1, 4)});
+            refHigh = i;
+          } else if (valid[i].high > valid[refHigh].high) {
+            refHigh = i; // 价格与 DIF 同步创新高，更新参考高点
+          }
+        }
+      }
+      if (isPivotLow(i)) {
+        if (refLow < 0) refLow = i;
+        else if (i - refLow >= minGap) {
+          const d0 = difExtreme(refLow, false), d1 = difExtreme(i, false);
+          if (valid[i].low < valid[refLow].low && Number.isFinite(d0) && Number.isFinite(d1) && d1 > d0) {
+            out.push({type: 'bottom', label: '底背离', from: valid[refLow].idx, to: valid[i].idx,
+              fromDay: valid[refLow].day, toDay: valid[i].day,
+              confirmed: valid[i + swing].idx, confirmedDay: valid[i + swing].day,
+              priceFrom: valid[refLow].low, priceTo: valid[i].low,
+              difFrom: roundTo(d0, 4), difTo: roundTo(d1, 4)});
+            refLow = i;
+          } else if (valid[i].low < valid[refLow].low) {
+            refLow = i;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
   function evaluateScanPicks(history, barsByCode) {
     const picks = [];
     const horizons = [1, 3, 5, 10, 20];
@@ -913,8 +1084,8 @@
       winRate: m.sellCount ? roundTo(m.wins / m.sellCount, 4) : 0}));
   }
 
-  const StockCore = {searchStocks, calcIndicators, evaluateScanPicks, briefText, readTradesImage, simulateGrid,
-    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
+  const StockCore = {searchStocks, calcIndicators, calcIntradayTurns, gridMinuteReports, calcDivergence, evaluateScanPicks, briefText, readTradesImage, simulateGrid,
+    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseHkQuote, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
     gridPrice, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
     fmtMoney, signedMoney, summaryText, scanDiff, mergePendingGrid, addWatch, removeWatch, upsertSnapshot,
     recordScanHistory, buildBackup, parseBackup};
