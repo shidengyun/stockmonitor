@@ -159,6 +159,37 @@ def analyze(code, name, bars, cap, price):
     return bool(result)
 
 
+def analyze_hk(raw, code, price, previous_close, cutoff):
+    """使用港股前复权日线和行情源的换手率，沿用持仓策略的点位与信号计算。"""
+    data = json.loads(raw).get('data', {}).get('hk' + code, {})
+    rows = []
+    for bar in data.get('qfqday') or data.get('day') or []:
+        if len(bar) < 6 or bar[0] > cutoff:
+            continue
+        op, close, high, low, volume = map(float, bar[1:6])
+        if not (0 < low <= min(op, close) <= max(op, close) <= high and volume > 0):
+            continue
+        turn = pd.to_numeric(bar[7], errors='coerce') if len(bar) > 7 else np.nan
+        pct = (close / rows[-1][4] - 1) * 100 if rows else 0
+        rows.append([bar[0], op, high, low, close, volume, 0, turn, pct, 0, 0])
+    if len(rows) < 60 or not price or not previous_close:
+        return 'null'
+    ind = calc_indicators(pd.DataFrame(rows, columns=K_FIELDS.split(',')))
+    score = trend_score(price, ind)
+    levels = calc_buy_sell(price, ind, score)
+    if not levels.get('buy_point'):
+        return 'null'
+    vol = vol_price_signal((price / previous_close - 1) * 100, ind['vol_ratio'])
+    signal = judge_signal(levels['dist_to_buy'], score, ind['vol_ratio'], ind['vol_trend'],
+                          vol, ind['turn_5'], levels['true_risk_ratio'])
+    if signal in (S_BUY, S_UNDER) and not short_term_momentum_filter(ind)[0]:
+        signal = S_WAIT
+    return json.dumps(dict(signal=signal, buy=round(levels['buy_point'], 3),
+                           sl=round(levels['stop_loss'], 3), tp=round(levels['take_profit1'], 3),
+                           barDay=rows[-1][0], buyAlert=signal not in
+                           (S_WATCH_WK, S_WATCH_LL, S_TBEAR, S_VBEAR, S_HIGH, S_NOBUY)))
+
+
 def scan(code, name, bars, cap, day):
     rows = [r for r in market_rows(bars, cap) if day >= r[0] >= (
         dt.date.fromisoformat(day)-dt.timedelta(days=430)).isoformat()]
@@ -305,6 +336,12 @@ def check_portfolio_pct_change(prices_map, prev_closes=None, day=None):
             })
             PCT_STATE["notified"][code] = current_level
     return result
+
+
+def portfolio_valuation(data):
+    quotes = json.loads(data)
+    prices = {code_to_sina(c): q['price'] for c, q in quotes.items() if q.get('price', 0) > 0}
+    return json.dumps(calculate_portfolio(prices), ensure_ascii=False)
 
 
 def tick(data, now=None):

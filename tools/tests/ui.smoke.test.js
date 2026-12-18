@@ -23,7 +23,7 @@ function makeElement(id) {
     showModal() { this.open = true; },
     close() { this.open = false; },
     getContext() {
-      return new Proxy({}, {get: (t, k) => (k in t ? t[k] : () => {})});
+      return new Proxy({createLinearGradient: () => ({addColorStop() {}})}, {get: (t, k) => (k in t ? t[k] : () => {})});
     }
   };
   return el;
@@ -55,6 +55,7 @@ test('app.js 启动与渲染冒烟', async () => {
   store.set('scan-history', JSON.stringify([{day: '2026-12-16', picks: [{code: '600487', name: '亨通光电', buy_price: 37, stop_loss: 35, take_profit: 41}]}, {day: '2026-12-17', picks: [{code: '600487', name: '亨通光电', buy_price: 37.2, stop_loss: 35, take_profit: 41}]}]));
   store.set('pending-grid', JSON.stringify([{id: 'g1', at: '2026-12-17 10:00:00', code: '002475', name: '立讯精密', action: 'SELL', grid: 1, price: 48.53, shares: 200, text: '网格卖出', status: 'pending'}]));
 
+  let engineConfig;
   const context = {
     console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     location: {origin: 'https://stock-monitor.invalid'},
@@ -81,7 +82,14 @@ test('app.js 启动与渲染冒烟', async () => {
       return {ok: true, status: 200, arrayBuffer: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)};
     },
     loadPyodide: async () => ({
-      globals: {get: () => () => true},
+      globals: {get: name => {
+        if (name === 'initialize') return cfg => { engineConfig = JSON.parse(cfg); };
+        if (name === 'portfolio_valuation') return () => JSON.stringify({
+          stocks: engineConfig.portfolio.filter(r=>r.shares>0),
+          total_value: 6960, total_cost: 2814.72, total_profit: 4145.28, total_profit_pct: 147.27
+        });
+        return () => true;
+      }},
       runPython: code => (/is_holiday/.test(String(code)) ? true : ''),
       loadPackage: async () => {},
       unpackArchive: () => {}
@@ -149,7 +157,7 @@ test('app.js 启动与渲染冒烟', async () => {
     dataset:{code}, querySelector:selector=>({value:String({name,shares,cost,available:''}[selector.match(/"(.+)"/)[1]])})
   });
   context.document.querySelectorAll = selector=>selector.startsWith('#config-portfolio') ?
-    [formRow('002475','立讯精密',100,20),formRow('600487','亨通光电',200,30)] : [];
+    [formRow('002475','立讯精密',100,20),formRow('600487','亨通光电',200,30),formRow('00981','中芯国际',500,56.811)] : [];
   await listed('pick-holdings').onclick();
   listed('image-rows').querySelectorAll = ()=>[{dataset:{importCode:'002475'},
     querySelector:selector=>({'[data-select]':{checked:true},'[data-shares]':{valueAsNumber:120},
@@ -160,6 +168,17 @@ test('app.js 启动与渲染冒烟', async () => {
     {code:'002475',name:'立讯精密',shares:120,cost:23.456},
     {code:'600487',name:'亨通光电',shares:200,cost:30}
   ]);
+
+  assert.match(listed('image-missing').innerHTML,/亨通光电/);
+  listed('image-missing').querySelectorAll = () => [{dataset:{clearCode:'600487'}}];
+  await listed('pick-holdings').onclick();
+  await listed('apply-image').onclick();
+  assert.match(listed('image-feedback').textContent,/当前 A 股持仓 1 只/);
+  assert.match(listed('position-list').innerHTML,/120 股/);
+  assert.doesNotMatch(listed('position-list').innerHTML,/亨通光电/);
+  assert.match(listed('risk-overview').innerHTML,/持仓数量<\/small><b>2 只.*A 股 1 只 · 港股 1 只/);
+  assert.equal(JSON.parse(store.get('monitor')).portfolio.stocks[0].cost,23.456);
+  assert.equal(listed('value').textContent,'6,960.00');
 
   listed('alert-sound').checked=false;
   listed('preview-alert').onclick();

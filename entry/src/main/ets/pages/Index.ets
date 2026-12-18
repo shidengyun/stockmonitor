@@ -83,9 +83,12 @@ interface WidgetData {
 
 interface QuoteItem {
   price: number;
-  prevClose: number;
+  prevClose?: number;
   stamp: string;
 }
+
+interface ChartBar {day: string; open: number; high: number; low: number; close: number; volume: number;}
+interface HkTargetResult {book: string; messages: string[]; rule: GridRule | null;}
 
 interface MinuteReportBatch {
   through: string;
@@ -276,6 +279,11 @@ class MonitorNotices {
   private rules: MonitorRules | null = null;
   private timerId: number = -1;
   private checking: boolean = false;
+  private hkTargetBook: string = '';
+  private hkGrid: GridRule[] = [];
+  private hkSignals: SignalRule[] = [];
+  private hkDay: string = '';
+  private checkingHk: boolean = false;
   private checkingMinutes: boolean = false;
   private minuteCursor: Map<string, string> = new Map();
   private gridSince: Map<string, string> = new Map();
@@ -389,7 +397,7 @@ class MonitorNotices {
     notificationManager.publish({
       id: ++this.notificationId,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-        normal: { title: '持仓监控', text: text.substring(0, 450) } }
+        normal: { title: '股票监控', text: text.substring(0, 450) } }
     }).catch(() => {});
   }
 
@@ -429,8 +437,91 @@ class MonitorNotices {
     }
   }
 
+  setHkBackgroundTargets(book: string): string {
+    const previous = this.hkTargetBook;
+    this.hkTargetBook = book;
+    return previous;
+  }
+
+  setHkRules(json: string): void {
+    const parsed = JSON.parse(json) as MonitorRules;
+    this.hkDay = parsed.day;
+    const now = cnNow();
+    for (const g of parsed.grid || []) {
+      const previous = this.hkGrid.find((old: GridRule) => old.code === g.code);
+      if (!previous || previous.buyPrice !== g.buyPrice || previous.sellPrice !== g.sellPrice ||
+          !(this.gridSince.get(g.code) || '').startsWith(parsed.day)) {
+        this.gridSince.set(g.code, cnDayOf(now)+' '+cnClockOf(now));
+      }
+    }
+    this.hkGrid = parsed.grid || [];
+    this.hkSignals = parsed.signals;
+    if (this.hkSignals.length) {
+      this.startTimer();
+      this.ensureContinuousTask();
+    }
+  }
+
+  private async checkHk(): Promise<void> {
+    const now = cnNow(), day = cnDayOf(now), time = cnClockOf(now);
+    if (this.checkingHk || (this.hkDay !== day && !this.hkTargetBook) || !this.hkSignals.length ||
+      !((time >= '09:30:00' && time <= '12:00:59') || (time >= '13:00:00' && time <= '16:10:59'))) return;
+    this.checkingHk = true;
+    const until = day + ' ' + time;
+    try {
+      for (let i = 0; i < this.hkSignals.length; i += 3) {
+        await Promise.all(this.hkSignals.slice(i, i + 3).map(async (rule: SignalRule) => {
+          try {
+            const target = remoteTargets('api/hkquote/' + rule.code)[0];
+            const raw = await fetchMarketText(target.url, target.referer);
+            const quote: QuoteItem | null = stockCore.parseHkQuote(raw, rule.code);
+            const current = this.hkSignals.find((s: SignalRule) => s.code === rule.code);
+            if (!current || (this.hkDay !== day && !this.hkTargetBook) || !quote || !stockCore.liveHkQuote(quote, Date.now())) return;
+            if (this.hkTargetBook) {
+              const next: HkTargetResult = stockCore.stepHkTargets(this.hkTargetBook, rule.code, quote, day);
+              this.hkTargetBook = next.book;
+              const newRule = next.rule;
+              if (newRule) {
+                const previous = this.hkGrid.find((g: GridRule) => g.code === rule.code);
+                if (!previous || previous.buyPrice !== newRule.buyPrice || previous.sellPrice !== newRule.sellPrice) {
+                  this.gridSince.set(rule.code, until);
+                  this.hkGrid = this.hkGrid.filter((g: GridRule) => g.code !== rule.code);
+                  this.hkGrid.push(newRule);
+                }
+              }
+              for (const message of next.messages) this.alert(message, until);
+            }
+            const grid = this.hkGrid.filter((g: GridRule) => g.code === rule.code);
+            const rules: MonitorRules = { day, tradingDay: true, grid: [], targets: [], signals: [current], briefs: [] };
+            const quotes = new Map<string, QuoteItem>();
+            quotes.set(rule.code, quote);
+            if (this.hkDay === day) this.evaluate(rules, quotes, now);
+            if (!current.holding) return;
+            const feed = remoteTargets('api/hkminutes/' + rule.code)[0];
+            const body = await fetchMarketText(feed.url, feed.referer);
+            if (!body || !this.hkSignals.some((s: SignalRule) => s.code === rule.code && s.holding)) return;
+            const bars: ChartBar[] = stockCore.hkChartBars(JSON.parse(body), rule.code, 1, until);
+            const cursor = this.minuteCursor.get(rule.code) || '';
+            const after = cursor.startsWith(day) ? cursor : day + ' ' + cnClockOf(new Date(now.getTime() - 120000));
+            const observed: GridRule = {code: rule.code, name: rule.name, buyLevel: null, buyPrice: null,
+              sellLevel: null, sellPrice: null, shares: 0};
+            const batch: MinuteReportBatch = stockCore.gridMinuteReports(bars, grid[0] || observed, until, after, this.gridSince.get(rule.code) || until);
+            if (batch.through <= after) return;
+            this.minuteCursor.set(rule.code, batch.through);
+            for (const record of batch.records) this.alert(record.text, record.at);
+          } catch (e) {
+            // 单一行情源暂缺时继续监控其余持仓。
+          }
+        }));
+      }
+    } finally {
+      this.checkingHk = false;
+    }
+  }
+
   monitorStatus(): string {
     return JSON.stringify({ day: this.rules?.day || '', tradingDay: this.rules?.tradingDay || false,
+      hkDay: this.hkDay, hkCodes: this.hkSignals.filter((r: SignalRule) => r.holding).map((r: SignalRule) => r.code),
       running: this.taskRunning, codes: this.rules?.signals.filter((r: SignalRule) => r.holding).map((r: SignalRule) => r.code) || [] });
   }
 
@@ -504,6 +595,7 @@ class MonitorNotices {
   }
 
   private async check(): Promise<void> {
+    this.checkHk();
     if (this.checking) {
       return;
     }
@@ -628,17 +720,18 @@ class MonitorNotices {
       if (!q) {
         continue;
       }
+      const unit = /^\d{5}$/.test(g.code) ? ' 港元' : ' 元';
       if (g.buyPrice !== null && g.buyLevel !== null) {
         const hit = q.price <= g.buyPrice;
         this.edge('grid-buy-' + g.code + '-' + g.buyLevel, hit,
-          g.name + ' ' + g.code + ' · 网格买入：现价 ' + q.price.toFixed(2) + ' 元，第 ' + g.buyLevel +
-          ' 格目标 ' + g.buyPrice.toFixed(2) + ' 元，每格 ' + g.shares + ' 股', at);
+          g.name + ' ' + g.code + ' · 网格买入：现价 ' + q.price.toFixed(2) + unit + '，第 ' + g.buyLevel +
+          ' 格目标 ' + g.buyPrice.toFixed(2) + unit + '，每格 ' + g.shares + ' 股', at);
       }
       if (g.sellPrice !== null && g.sellLevel !== null) {
         const hit = q.price >= g.sellPrice;
         this.edge('grid-sell-' + g.code + '-' + g.sellLevel, hit,
-          g.name + ' ' + g.code + ' · 网格卖出：现价 ' + q.price.toFixed(2) + ' 元，第 ' + g.sellLevel +
-          ' 格目标 ' + g.sellPrice.toFixed(2) + ' 元，每格 ' + g.shares + ' 股', at);
+          g.name + ' ' + g.code + ' · 网格卖出：现价 ' + q.price.toFixed(2) + unit + '，第 ' + g.sellLevel +
+          ' 格目标 ' + g.sellPrice.toFixed(2) + unit + '，每格 ' + g.shares + ' 股', at);
       }
     }
     for (const t of rules.targets) {
@@ -662,22 +755,24 @@ class MonitorNotices {
       if (!q) {
         continue;
       }
+      const unit = /^\d{5}$/.test(s.code) ? ' 港元' : ' 元';
+      const digits = unit === ' 港元' ? 3 : 2;
       const tag = s.holding ? '持仓' : '自选';
       const sig = s.signal ? ' ' + s.signal : '';
       if (s.buy > 0) {
         this.edge('sig-buy-' + s.code, q.price <= s.buy,
-          s.name + ' ' + s.code + ' · 买入提醒[' + tag + ']' + sig + '：现价 ' + q.price.toFixed(2) +
-          ' 元，买入价 ' + s.buy.toFixed(2) + ' 元', at);
+          s.name + ' ' + s.code + ' · 买入提醒[' + tag + ']' + sig + '：现价 ' + q.price.toFixed(digits) +
+          unit + '，买入价 ' + s.buy.toFixed(digits) + unit, at);
       }
       if (s.holding && s.sl > 0) {
         this.edge('sig-sl-' + s.code, q.price <= s.sl,
-          s.name + ' ' + s.code + ' · 止损提醒：现价 ' + q.price.toFixed(2) + ' 元，止损价 ' +
-          s.sl.toFixed(2) + ' 元', at);
+          s.name + ' ' + s.code + ' · 止损提醒：现价 ' + q.price.toFixed(digits) + unit + '，止损价 ' +
+          s.sl.toFixed(digits) + unit, at);
       }
       if (s.holding && s.tp > 0) {
         this.edge('sig-tp-' + s.code, q.price >= s.tp,
-          s.name + ' ' + s.code + ' · 止盈提醒：现价 ' + q.price.toFixed(2) + ' 元，止盈价 ' +
-          s.tp.toFixed(2) + ' 元', at);
+          s.name + ' ' + s.code + ' · 止盈提醒：现价 ' + q.price.toFixed(digits) + unit + '，止盈价 ' +
+          s.tp.toFixed(digits) + unit, at);
       }
     }
   }
@@ -704,7 +799,7 @@ class MonitorNotices {
     notificationManager.publish({
       id: ++this.notificationId,
       content: { notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-        normal: { title: '持仓监控 · 后台', text: text.substring(0, 450) } }
+        normal: { title: '股票监控 · 后台', text: text.substring(0, 450) } }
     }).catch(() => {});
   }
 }
@@ -727,7 +822,7 @@ struct Index {
       .mediaPlayGestureAccess(false)
       .domStorageAccess(true)
       .javaScriptProxy({ object: this.notices, name: 'notices',
-        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'drainReports', 'monitorStatus', 'setWidgetData'],
+        methodList: ['enable', 'publish', 'saveReport', 'saveFile', 'pickFile', 'setRules', 'setHkRules', 'setHkBackgroundTargets', 'drainReports', 'monitorStatus', 'setWidgetData'],
         asyncMethodList: ['pickHoldingsImage'], controller: this.controller })
       .onInterceptRequest((event) => {
         const result = new WebResourceResponse();

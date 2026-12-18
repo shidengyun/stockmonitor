@@ -291,7 +291,7 @@ test('mergePendingGrid: 同一网格事件重复出现不重复入队', () => {
 });
 
 test('addWatch/removeWatch: 校验代码、去重、移除', () => {
-  assert.equal(Core.addWatch([], '12345', 'x').ok, false);
+  assert.equal(Core.addWatch([], '1234', 'x').ok, false);
   const added = Core.addWatch([], '000725', '京东方A');
   assert.equal(added.ok, true);
   assert.deepEqual(added.list, [{code: '000725', name: '京东方A'}]);
@@ -424,4 +424,56 @@ test('盈亏按日初持仓、买卖差额与费用核对，计入清仓，标�
   assert.equal(Core.dailyAttribution(day,rows,quotes,fills).inferred,true);
   assert.equal(Core.dailyAttribution(day,rows,quotes,fills,{A:101,B:50}).missing.length,1);
   assert.equal(Core.dailyAttribution(day,rows,{},fills).rows.length,0);
+});
+
+
+test('港股提醒区分交易时段、过期报价和港元，跨前后台保存峰值', () => {
+  const code='00981', quote={price:51,stamp:'2026-12-18 15:45:00'};
+  const at = s=>Date.parse('2026-12-18T'+s+'+08:00');
+  assert.equal(Core.liveHkQuote(quote,at('15:45:10')),true);
+  assert.equal(Core.liveHkQuote(quote,at('15:55:00')),false);
+  assert.equal(Core.liveHkQuote({...quote,stamp:'2026-12-18 12:15:00'},at('12:15:10')),false);
+  const initial=JSON.stringify({targets:[{code,name:'中芯',direction:'trail',price:50,pct:2}],state:{}});
+  const high=Core.stepHkTargets(initial,code,quote,'2026-12-18');
+  const low=Core.stepHkTargets(high.book,code,{price:49},'2026-12-18');
+  assert.match(low.messages[0], /港元.*港元回撤/);
+  assert.equal(JSON.parse(low.book).targets.length,0);
+  assert.equal(Core.addWatch([],code,'中芯').ok,true);
+});
+
+
+test('港股配置保留五位代码，背景网格越线逐次更新且同价不重报', () => {
+  const holding = {code:'00981',name:'中芯',shares:500,cost:51};
+  const input = {portfolio:[],grid:{},hkPortfolio:[holding]};
+  const checked = Core.validateConfig(input);
+  assert.equal(checked.ok,true);
+  assert.deepEqual(Core.mergeConfig({},checked.config).hkPortfolio,[holding]);
+  const cfg={base_price:50,step_pct:2,shares_per_grid:100,max_buy_grid:2,max_sell_grid:2};
+  const start=JSON.stringify({targets:[],state:{},grids:{'00981':{cfg,name:holding.name}}});
+  const tick=(book,price)=>Core.stepHkTargets(book,'00981',{price},'2026-12-18');
+  const init=tick(start,50), up=tick(init.book,51), steady=tick(up.book,51), down=tick(steady.book,50);
+  assert.deepEqual(init.messages,[]);
+  assert.match(up.messages[0],/网格卖出.*51 港元/);
+  assert.deepEqual(steady.messages,[]);
+  assert.match(down.messages[0],/网格买入.*50 港元/);
+  const backup=Core.buildBackup({configOverride:input,hkGrids:{'00981':cfg}});
+  assert.deepEqual(Core.parseBackup(JSON.stringify(backup)).data.hkGrids,{'00981':cfg});
+});
+
+test('港股默认网格在首笔报价校准，切换前后台继续同一格，关闭后可备份', () => {
+  const initial = JSON.stringify({targets:[],grids:{'00981':{name:'中芯国际',shares:500}}});
+  const tick = (book,price) => Core.stepHkTargets(book,'00981',{price},'2026-12-18');
+  const first = tick(initial,50);
+  assert.deepEqual(first.messages,[]);
+  assert.equal(first.rule.buyPrice,48.5);
+  assert.equal(first.rule.sellPrice,51.5);
+  const next = tick(first.book,51.5);
+  assert.match(next.messages[0],/网格卖出/);
+  assert.equal(next.rule.buyPrice,50);
+  const grid = JSON.parse(next.book).grids['00981'];
+  assert.equal(Core.updateHkGrid(grid,{price:51.5},'中芯国际','00981'),'');
+  assert.match(Core.updateHkGrid(grid,{price:50},'中芯国际','00981'),/网格买入/);
+  const off = Core.parseBackup(JSON.stringify(Core.buildBackup({hkGrids:{'00981':null}})));
+  assert.equal(off.ok,true);
+  assert.equal(off.data.hkGrids['00981'],null);
 });

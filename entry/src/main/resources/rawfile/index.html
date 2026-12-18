@@ -1,28 +1,61 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
-<title>持仓监控</title><link rel="stylesheet" href="screen.css"><main>
-<header><div><small>A 股与港股</small><h1>持仓监控</h1></div><button id="refresh" disabled>刷新行情</button></header>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
+<title>股票监控</title>
+<link rel="stylesheet" href="screen.css">
+</head>
+<body>
+<main>
+<header class="app-header">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M7 3.5v3M7 14.5v6M17 3.5v5M17 16v4.5"/><rect x="4.5" y="6.5" width="5" height="8" rx="1.2"/><rect x="14.5" y="8.5" width="5" height="7.5" rx="1.2"/></svg></span>
+    <h1>股票监控</h1>
+  </div>
+  <button id="refresh" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4.5V8h-3.5"/></svg><span>刷新行情</span></button>
+</header>
+
 <section class="summary" aria-label="A 股持仓概览">
   <div class="summary-caption"><b>A 股当日预估盈亏</b><small id="pnl-date"></small></div>
   <div class="summary-result"><strong id="day-pnl">—</strong><span id="day-return" title="当日预估盈亏 ÷ 日初持仓市值"></span></div>
   <small id="pnl-note">等待有效行情</small>
-  <div class="summary-totals"><div><small>持仓市值（元）</small><b id="value">—</b></div><div><small>持仓盈亏（元）</small><b id="profit">—</b></div></div>
-</section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
-<nav><button data-page="positions" aria-pressed="true">持仓</button><button data-page="watch">自选</button><button data-page="events">提醒</button><button data-page="trades">交易</button><button data-page="scan">扫描</button><button data-page="stats">统计</button><button data-page="config">配置</button></nav>
+  <div class="summary-totals"><div><small>A 股持仓市值（元）</small><b id="value">—</b></div><div><small>A 股持仓盈亏（元）</small><b id="profit">—</b></div></div>
+</section>
+
+<p id="status" role="status">正在载入本机策略…</p>
+<p id="warnings" hidden role="status"></p>
+
+<nav aria-label="页面切换">
+  <button data-page="positions" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5z"/><path d="M4 8.5 12 13l8-4.5M12 13v7"/></svg><span>持仓</span></button>
+  <button data-page="watch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.8 2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z"/></svg><span>自选</span></button>
+  <button data-page="events"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg><span>提醒</span></button>
+  <button data-page="trades"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13m0 0-3.5-3.5M17 8l-3.5 3.5M20 16H7m0 0 3.5-3.5M7 16l3.5 3.5"/></svg><span>交易</span></button>
+  <button data-page="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/><path d="M7.5 12h9M12 7.5v9"/></svg><span>扫描</span></button>
+  <button data-page="stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h16"/><path d="M7 20v-6M12 20V8M17 20v-9"/></svg><span>统计</span></button>
+  <button data-page="config"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h9M18 7h1M5 12h2M11 12h8M5 17h6M15 17h4"/><circle cx="16" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="13" cy="17" r="2"/></svg><span>配置</span></button>
+</nav>
+
 <section id="positions">
 <label class="position-order">A 股持仓排序<select id="position-order">
   <option value="default">默认顺序</option><option value="gain">当日盈利优先</option>
   <option value="nearest">离提醒最近</option><option value="loss">当日亏损优先</option><option value="weight">持仓占比从高到低</option>
 </select></label><div id="position-list"></div>
 <div id="hk-positions" hidden><h2>港股持仓</h2><div id="hk-position-list"></div></div></section>
+
 <section id="watch" hidden>
-<h2>自选股</h2><p>自选股不持仓，但同样计算策略信号与到价提醒。</p>
+<h2>自选股</h2><p class="section-note">自选股不持仓，但同样计算策略信号与到价提醒。</p>
 <form id="watch-form" class="inline-form">
-  <label>代码<input id="watch-code" list="stock-options" autocomplete="off" maxlength="24" required placeholder="6 位代码或名称"></label>
+  <label>代码<input id="watch-code" list="stock-options" autocomplete="off" maxlength="24" required placeholder="代码或名称"></label>
   <label>名称<input id="watch-name" placeholder="可选"></label>
   <button>添加自选</button>
 </form><p id="watch-feedback" role="status"></p><div id="watch-list"></div>
 </section>
+
 <section id="events" hidden><button id="permission">开启系统通知</button><button id="preview-alert">预览到价提醒</button><label class="sound-setting"><input type="checkbox" id="alert-sound"> 到价时播放提示音</label><audio id="alert-tone" preload="auto" src="price-alert.wav"></audio><p>交易时段保持应用在前台，每 60 秒检查一次行情；已设网格的持仓还会按已收盘的 1 分钟 K 线提示冲高回落、探底拉升，以及触及格价后收回的情况。此类提示可在触发记录中查看。开启系统通知后，后台监控运行时也会提醒。</p><h2>定时简报</h2><label class="sound-setting"><input type="checkbox" id="brief-premarket"> 09:25 盘前简报</label><label class="sound-setting"><input type="checkbox" id="brief-noon"> 11:35 午盘简报</label><label class="sound-setting"><input type="checkbox" id="brief-close"> 15:05 收盘简报</label><p class="config-actions"><select id="brief-kind"><option value="premarket">盘前</option><option value="noon">午盘</option><option value="close">收盘</option></select><button id="send-brief" type="button">发送当前简报</button></p><h2>自定义到价提醒</h2><div id="all-targets"></div><h2>触发记录</h2><div id="log"></div></section>
+
 <section id="trades" hidden>
 <h2>待确认网格提醒</h2><p>选择提醒后，按券商实际成交价、股数和费用记账。</p><div id="pending-grid"></div><p><button id="pick-trades" type="button" disabled>从成交截图导入</button></p><p id="trade-image-feedback" role="status"></p>
 <dialog id="trade-image-preview" aria-labelledby="trade-image-title"><h2 id="trade-image-title">核对截图成交</h2><p>勾选要记入的交易，可直接修正价格与股数。确认后将更新持仓并写入交易流水。</p><div id="trade-image-rows"></div><p id="trade-image-skipped"></p><p id="trade-image-error" role="status"></p><button type="button" id="apply-trade-image">确认记入</button> <button type="button" id="cancel-trade-image">取消</button></dialog>
@@ -38,7 +71,9 @@
 </form><p id="trade-feedback" role="status"></p>
 <h2>交易流水</h2><p class="config-actions"><button id="export-trades" type="button">导出交易 CSV</button></p><h3>月度汇总</h3><div id="monthly-summary"></div><div id="trade-list"></div>
 </section>
-<section id="scan" hidden><h2>全 A 收盘扫描</h2><p>交易日 15:35 后，保持应用在前台即可自动扫描。先用报价预筛剔除停牌股，再分批拉取 K 线；中途退出后可继续。</p><button id="scanButton" disabled>开始扫描</button> <button id="export" hidden>导出 Excel</button><p id="progress"></p><div id="results"></div><h2>历史扫描</h2><div id="scan-history"></div><h2>信号追踪</h2><p>对历史命中计算后续涨跌、止损/止盈触达与胜率，用于检验扫描信号。</p><button id="tracking-refresh" type="button">评估历史命中</button><p id="tracking-status" role="status"></p><div id="tracking-stats"></div><div id="tracking-list"></div></section>
+
+<section id="scan" hidden><h2>全 A 收盘扫描</h2><p>交易日 15:35 后，保持应用在前台即可自动扫描。先用报价预筛剔除停牌股，再分批拉取 K 线；中途退出后可继续。</p><p class="config-actions"><button id="scanButton" disabled>开始扫描</button><button id="export" hidden>导出 Excel</button></p><p id="progress"></p><div id="results"></div><h2>历史扫描</h2><div id="scan-history"></div><h2>信号追踪</h2><p>对历史命中计算后续涨跌、止损/止盈触达与胜率，用于检验扫描信号。</p><p class="config-actions"><button id="tracking-refresh" type="button">评估历史命中</button></p><p id="tracking-status" role="status"></p><div id="tracking-stats"></div><div id="tracking-list"></div></section>
+
 <section id="stats" hidden>
 <h2>持仓风险概览</h2><div id="risk-overview"></div>
 <h2>A 股当日盈亏核对</h2><div id="daily-breakdown"></div>
@@ -48,19 +83,20 @@
 <p><button id="summary-now">生成今日收盘摘要</button></p>
 <h2>快照记录</h2><div id="snapshot-list"></div>
 </section>
+
 <section id="config" hidden>
 <h2>持仓与网格配置</h2><p>修改后点击“保存配置”生效；配置保存在本机，不会改动安装包内的默认配置。</p>
 <p id="config-feedback" role="status"></p>
-<button id="pick-holdings" type="button" disabled>从持仓截图导入</button>
+<p><button id="pick-holdings" type="button" disabled>从持仓截图导入</button></p>
 <p id="image-feedback" role="status"></p>
 <dialog id="image-preview" aria-labelledby="image-title"><h2 id="image-title">核对截图持仓</h2>
-<p>勾选要更新的股票，可直接修正持仓、可卖股数和成本。截图未包含的持仓会保留。</p>
+<p>勾选要更新的股票，可直接修正持仓、可卖股数和成本。未勾选的旧持仓会保留。</p>
 <label>截图日期<input id="image-day" type="date" required></label>
-<div id="image-rows"></div><p id="image-skipped"></p><p id="image-error" role="status"></p>
+<div id="image-rows"></div><p id="image-skipped"></p><div id="image-missing"></div><p id="image-error" role="status"></p>
 <button type="button" id="apply-image">确认更新</button> <button type="button" id="cancel-image">取消</button></dialog>
 <div id="config-portfolio"></div>
 <form id="holding-form" class="inline-form">
-  <label>代码<input id="holding-code" list="stock-options" autocomplete="off" maxlength="24" required placeholder="6 位代码或名称"></label>
+  <label>代码<input id="holding-code" list="stock-options" autocomplete="off" maxlength="24" required placeholder="代码或名称"></label>
   <label>名称<input id="holding-name" required></label>
   <label>股数<input id="holding-shares" type="number" inputmode="numeric" min="0" step="1" required></label>
   <label>成本<input id="holding-cost" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
@@ -73,15 +109,15 @@
 <p id="backup-feedback" role="status"></p>
 </section>
 </main>
+
 <dialog id="stock-detail" aria-labelledby="stock-name">
-  <header><div><small id="stock-code"></small><h2 id="stock-name"></h2></div><button id="close-chart">返回持仓</button></header>
+  <header class="detail-head"><div class="detail-title"><small id="stock-code"></small><h2 id="stock-name"></h2></div><button id="close-chart">返回持仓</button></header>
   <div id="stock-switch" hidden><button id="prev-stock" type="button" aria-label="上一只持仓">‹ 上一只</button><span id="stock-switch-pos"></span><button id="next-stock" type="button" aria-label="下一只持仓">下一只 ›</button></div>
   <p id="stock-position"></p>
-  <p><button id="toggle-watch" hidden>加入自选</button></p>
   <details id="target-settings"><summary>设置到价提醒</summary>
     <form id="target-form">
       <label>触发条件<select id="target-direction"><option value="up">涨至或高于</option><option value="down">跌至或低于</option><option value="trail">高点回落止盈</option></select></label>
-      <label>目标价（元）<input id="target-price" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
+      <label><span>目标价（<span id="target-unit">元</span>）</span><input id="target-price" type="number" inputmode="decimal" min="0.001" step="0.001" required></label>
       <label>回落幅度（%）<input id="target-pct" type="number" inputmode="decimal" min="0.1" step="0.1" placeholder="止盈时填"></label>
       <label>有效期至<input id="target-expires" type="date"></label>
       <label class="sound-setting"><input type="checkbox" id="target-repeat"> 每日重复提醒</label>
@@ -117,9 +153,11 @@
       <label>最大买入格<input id="sim-buy" type="number" step="1" min="0"></label>
       <label>最大卖出格<input id="sim-sell" type="number" step="1" min="0"></label>
     </div>
+    <div id="hk-grid-actions" hidden><button type="button" id="hk-grid-enable">按此参数提醒</button><button type="button" id="hk-grid-disable">关闭网格提醒</button></div>
     <button id="run-sim" type="button">开始模拟</button><p id="sim-status" role="status"></p><div id="sim-result"></div>
   </details>
 </dialog>
+
 <dialog id="price-alert" aria-labelledby="price-alert-title">
   <h2 id="price-alert-title">到价提醒</h2>
   <p id="tone-error" hidden role="status">提示音播放失败，可关闭弹窗后重试预览。</p>
@@ -128,4 +166,6 @@
   <button id="dismiss-alert" autofocus>知道了</button>
 </dialog>
 <datalist id="stock-options"></datalist>
-<script src="runtime/pyodide.js"></script><script src="core.js"></script><script src="app.js"></script><script src="chart.js"></script></html>
+<script src="runtime/pyodide.js"></script><script src="core.js"></script><script src="app.js"></script><script src="chart.js"></script>
+</body>
+</html>

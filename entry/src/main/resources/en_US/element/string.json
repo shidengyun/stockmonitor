@@ -2,15 +2,15 @@
   "string": [
     {
       "name": "module_desc",
-      "value": "持仓监控"
+      "value": "股票监控"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "持仓监控"
+      "value": "股票监控"
     },
     {
       "name": "EntryAbility_label",
-      "value": "持仓监控"
+      "value": "股票监控"
     },
     {
       "name": "widget_display_name",

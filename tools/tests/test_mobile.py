@@ -57,6 +57,17 @@ class MobileTest(unittest.TestCase):
         self.assertEqual(self.ns['_HALF_DAY_DATES'], {'2026-02-16'})
         self.assertNotIn('999999', self.ns['GRID_STATUS'])
 
+    def test_import_valuation_uses_updated_shares_and_cached_quotes(self):
+        self.cfg['portfolio'][0].update(shares=120, cost=23.456)
+        self.cfg['portfolio'][1].update(shares=0)
+        self.ns['initialize'](json.dumps(self.cfg), '')
+        quotes = {'600487': {'price': 58}}
+        result = json.loads(self.ns['portfolio_valuation'](json.dumps(quotes)))
+        self.assertEqual([r['code'] for r in result['stocks']], ['600487'])
+        self.assertEqual(result['total_value'], 6960)
+        self.assertAlmostEqual(result['total_cost'], 2814.72)
+        self.assertAlmostEqual(result['total_profit'], 4145.28)
+
     def test_initialize_resets_state_when_grid_param_changed(self):
         state = json.loads(json.dumps(STATE0))
         state['600487'].update(current_grid=1, base_price=30.0)

@@ -369,8 +369,8 @@ test('chart.js 进入 K 线默认 1 分钟视图', async () => {
   open('00981');
   await tick();
   assert.match(listed('stock-position').textContent, /500 股.*港元/);
-  assert.match(listed('chart-status').textContent, /1 个交易日.*前复权/);
-  assert.equal(listed('chart-period').hidden, false);
+  assert.match(listed('chart-status').textContent, /1 分钟 K 线/);
+  assert.equal(listed('chart-period').hidden, true);
   listed('chart-kind').value = '1';
   listed('chart-kind').onchange();
   await tick();
@@ -387,7 +387,8 @@ test('chart.js 进入 K 线默认 1 分钟视图', async () => {
   listed('chart-kind').onchange();
   await tick();
   assert.match(listed('chart-status').textContent, /1 个交易日.*前复权/);
-  assert.equal(listed('target-settings').hidden, true);
+  assert.equal(listed('target-settings').hidden, false);
+  assert.equal(listed('target-unit').textContent,'港元');
   listed('prev-stock').onclick();
   await tick();
   assert.equal(listed('target-settings').hidden, false);

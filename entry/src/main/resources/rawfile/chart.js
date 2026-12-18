@@ -9,10 +9,15 @@
   let minutes = DEFAULT_MINUTES;
   let turns = [];
   const isHk = () => /^\d{5}$/.test(stock?.code);
-  const averages = [{period:5, key:'ma5', color:'#985018'}, {period:20, key:'ma20', color:'#5659a8'}];
-  const overlayColors = {buy:'#a72e32', sl:'#117051', tp:'#985018', grid:'#5659a8'};
+  const averages = [{period:5, key:'ma5', color:'#B0661B'}, {period:20, key:'ma20', color:'#4A54A8'}];
+  const overlayColors = {buy:'#C43B32', sl:'#0F7A57', tp:'#A96B14', grid:'#4A54A8'};
+  const palette = {
+    axis: '#7F8F87', grid: '#E4EAE4', crosshair: '#8FA198', flat: '#7F8F87',
+    up: '#C43B32', down: '#0F7A57', upSoft: 'rgba(196,59,50,.42)', downSoft: 'rgba(15,122,87,.42)'
+  };
 
   function signalOf(code) {
+    if (isHk()) return window.StockApp?.hkSignal?.(code);
     return saved.portfolio?.stocks?.find(r => r.code === code)?.signal ||
       saved.watchRows?.find(r => r.code === code)?.signal || null;
   }
@@ -113,8 +118,8 @@
     const ictx = area.getContext('2d');
     ictx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ictx.clearRect(0, 0, cw, ch);
-    ictx.font = '10px system-ui';
-    ictx.fillStyle = '#536861';
+    ictx.font = '10px "HarmonyOS Sans SC", system-ui, sans-serif';
+    ictx.fillStyle = palette.axis;
     const left = 52, right = 6;
     const plotW = cw - left - right;
     const sx = i => left + (step * (i + 0.5)) * (plotW / (width - left - right || 1));
@@ -129,13 +134,13 @@
         started = true;
       });
       ictx.stroke();
-      if (label) ictx.fillText(label, 2, 12);
+      if (label) { ictx.fillStyle = palette.axis; ictx.fillText(label, 2, 12); }
     };
     if (kind === 'BOLL') {
       const vals = rows.flatMap(r => [r.bollUpper, r.bollLower]).filter(Number.isFinite);
       if (!vals.length) return;
       const lo = Math.min(...vals), hi = Math.max(...vals);
-      line('bollUpper', '#985018', lo, hi); line('bollMid', '#5659a8', lo, hi); line('bollLower', '#985018', lo, hi);
+      line('bollUpper', '#B0661B', lo, hi); line('bollMid', '#4A54A8', lo, hi); line('bollLower', '#B0661B', lo, hi);
       ictx.fillText('BOLL', 2, 12);
     } else if (kind === 'MACD') {
       const vals = rows.flatMap(r => [r.dif, r.dea, r.hist]).filter(Number.isFinite);
@@ -143,15 +148,15 @@
       const midY = ch / 2;
       rows.forEach((r, i) => {
         if (r.hist == null) return;
-        ictx.fillStyle = r.hist >= 0 ? '#b33639' : '#157454';
+        ictx.fillStyle = r.hist >= 0 ? palette.up : palette.down;
         const h = Math.abs(r.hist) / max * (ch / 2 - 6);
         ictx.fillRect(sx(i) - Math.max(1, step * 0.35), r.hist >= 0 ? midY - h : midY, Math.max(1, step * 0.7), h);
       });
-      line('dif', '#985018', -max, max, 'MACD'); line('dea', '#5659a8', -max, max);
+      line('dif', '#B0661B', -max, max, 'MACD'); line('dea', '#4A54A8', -max, max);
     } else if (kind === 'KDJ') {
-      line('k', '#985018', 0, 100, 'KDJ'); line('d', '#5659a8', 0, 100); line('j', '#285845', -20, 120);
+      line('k', '#B0661B', 0, 100, 'KDJ'); line('d', '#4A54A8', 0, 100); line('j', '#1F6B56', -20, 120);
     } else if (kind === 'RSI') {
-      line('rsi6', '#985018', 0, 100, 'RSI'); line('rsi12', '#5659a8', 0, 100);
+      line('rsi6', '#B0661B', 0, 100, 'RSI'); line('rsi12', '#4A54A8', 0, 100);
     }
   }
 
@@ -216,26 +221,35 @@
       ctx.lineTo(x2, y2);
       ctx.stroke();
     }
-    ctx.font = '11px system-ui';
-    ctx.fillStyle = '#536861';
+    ctx.font = '11px "HarmonyOS Sans SC", system-ui, sans-serif';
+    ctx.fillStyle = palette.axis;
+    ctx.save();
+    ctx.setLineDash([2, 3]);
     for (let i = 0; i <= 3; i++) {
       const price = top - (top - bottom) * i / 3;
       const y = priceY(price);
       ctx.fillText(price.toFixed(2), 0, y + 4);
-      line(left, y, width - right, y, '#e3eae7');
+      line(left, y, width - right, y, palette.grid);
     }
+    ctx.restore();
     ctx.fillText('成交量', 0, 184);
     ctx.fillText(rows[0].day.slice(minutes ? 11 : 5, minutes ? 16 : undefined), left, height - 3);
     ctx.textAlign = 'right';
     ctx.fillText(rows[rows.length - 1].day.slice(minutes ? 11 : 5, minutes ? 16 : undefined), width - right, height - 3);
-    line(x(selected), 5, x(selected), 205, '#72867d');
+    ctx.fillStyle = 'rgba(20,70,58,.05)';
+    ctx.fillRect(x(selected) - step / 2, 5, Math.max(step, 2), 200);
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    line(x(selected), 5, x(selected), 205, palette.crosshair);
+    ctx.restore();
     rows.forEach((r, i) => {
-      const color = r.close > r.open ? '#b33639' : r.close < r.open ? '#157454' : '#667771';
+      const color = r.close > r.open ? palette.up : r.close < r.open ? palette.down : palette.flat;
       const barWidth = Math.max(1, step * 0.72);
       line(x(i), priceY(r.high), x(i), priceY(r.low), color);
       ctx.fillStyle = color;
       ctx.fillRect(x(i) - barWidth / 2, priceY(Math.max(r.open, r.close)), barWidth, Math.max(1, Math.abs(priceY(r.open) - priceY(r.close))));
       const volumeHeight = r.volume / maxVolume * 42;
+      ctx.fillStyle = r.close > r.open ? palette.upSoft : r.close < r.open ? palette.downSoft : 'rgba(127,143,135,.35)';
       ctx.fillRect(x(i) - barWidth / 2, 205 - volumeHeight, barWidth, volumeHeight);
     });
     for (const {key, color} of averages) {
@@ -253,7 +267,7 @@
     }
     if (showBoll) {
       for (const key of ['bollUpper', 'bollLower']) {
-        ctx.strokeStyle = '#985018';
+        ctx.strokeStyle = '#B0661B';
         ctx.lineWidth = 1;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -272,7 +286,7 @@
     renderOverlays(lines);
     ctx.setLineDash([]);
     ctx.lineWidth = 1;
-    ctx.font = '10px system-ui';
+    ctx.font = '10px "HarmonyOS Sans SC", system-ui, sans-serif';
     for (const l of lines) {
       if (!(l.price >= bottom && l.price <= top)) continue;
       const y = priceY(l.price);
@@ -295,7 +309,7 @@
       const top = div.type === 'top';
       const y1 = priceY(top ? rows[a].high : rows[a].low);
       const y2 = priceY(top ? rows[b].high : rows[b].low);
-      ctx.strokeStyle = top ? '#157454' : '#b33639';
+      ctx.strokeStyle = top ? palette.down : palette.up;
       ctx.fillStyle = ctx.strokeStyle;
       ctx.lineWidth = 1.2;
       ctx.setLineDash([4, 3]);
@@ -309,7 +323,7 @@
       ctx.textAlign = 'left';
     }
     for (const turn of turns) {
-      const color = turn.type === 'top' ? '#157454' : '#b33639';
+      const color = turn.type === 'top' ? palette.down : palette.up;
       const px = x(turn.pivot), py = priceY(turn.price);
       const cx = x(turn.confirmed), cy = priceY(turn.close);
       line(px, py, cx, cy, color);
@@ -360,7 +374,7 @@
 
   /* ---------- 网格参数历史模拟 ---------- */
   function fillSimForm() {
-    const g = config?.grid?.[stock?.code];
+    const g = isHk() ? window.StockApp?.hkGrid?.(stock.code) : config?.grid?.[stock?.code];
     const last = history.at(-1)?.close || saved.quotes?.[stock?.code]?.price || stock?.cost || 10;
     const val = (id, v) => { if ($(id) && document.activeElement !== $(id)) $(id).value = v; };
     val('sim-base', g ? g.base_price : Number(last).toFixed(2));
@@ -369,25 +383,41 @@
     val('sim-buy', g ? g.max_buy_grid : 2);
     val('sim-sell', g ? g.max_sell_grid : 2);
   }
-  if ($('run-sim')) $('run-sim').onclick = () => {
-    if (!history.length || minutes) { $('sim-status').textContent = '请先加载日 K 线。'; return; }
+  function simConfig() {
     const cfg = {base_price: $('sim-base').valueAsNumber, step_pct: $('sim-step').valueAsNumber,
       shares_per_grid: $('sim-shares').valueAsNumber, max_buy_grid: $('sim-buy').valueAsNumber,
       max_sell_grid: $('sim-sell').valueAsNumber, code: stock.code};
-    if (!(cfg.base_price > 0) || !(cfg.step_pct > 0) || !Number.isInteger(cfg.shares_per_grid) || cfg.shares_per_grid <= 0 ||
+    if ((isHk() && !Core.validHkGrid(cfg)) || !(cfg.base_price > 0) || !(cfg.step_pct > 0) || !Number.isInteger(cfg.shares_per_grid) || cfg.shares_per_grid <= 0 ||
         !Number.isInteger(cfg.max_buy_grid) || cfg.max_buy_grid < 0 || !Number.isInteger(cfg.max_sell_grid) || cfg.max_sell_grid < 0) {
       $('sim-status').textContent = '请填写有效的基准价、步长、每格股数和网格数。'; return;
     }
+    return cfg;
+  }
+  $('hk-grid-enable').onclick = () => {
+    const cfg = simConfig();
+    if (!isHk() || !cfg) return;
+    window.StockApp.setHkGrid(stock.code,cfg);
+    $('sim-status').textContent = '已启用港股网格提醒，按下一次有效报价校准格位。';
+  };
+  $('hk-grid-disable').onclick = () => {
+    if (!isHk()) return;
+    window.StockApp.setHkGrid(stock.code,null);
+    $('sim-status').textContent = '已关闭港股网格提醒。';
+  };
+  if ($('run-sim')) $('run-sim').onclick = () => {
+    if (!history.length || minutes) { $('sim-status').textContent = '请先加载日 K 线。'; return; }
+    const cfg = simConfig();
+    if (!cfg) return;
     const res = Core.simulateGrid(history, cfg);
     $('sim-status').textContent = '模拟区间 ' + history[0].day + ' ~ ' + history[history.length - 1].day +
       ' · 共 ' + res.trades.length + ' 笔（买 ' + res.buys + ' / 卖 ' + res.sells + '）';
-    $('sim-result').innerHTML = '<p>配对收益 '+money(res.realized)+' 元 · 最大投入资金 '+money(res.maxCapital)+
-      ' 元 · 配对 '+res.paired+' 次 · 期末格位 '+(res.finalGrid>=0?'+':'')+res.finalGrid+'</p>'+
+    $('sim-result').innerHTML = '<p>配对收益 '+money(res.realized)+(isHk()?' 港元':' 元')+' · 最大投入资金 '+money(res.maxCapital)+
+      (isHk()?' 港元':' 元')+' · 配对 '+res.paired+' 次 · 期末格位 '+(res.finalGrid>=0?'+':'')+res.finalGrid+'</p>'+
       (res.trades.slice(0, 20).map(t => '<div class="notice"><small>'+escapeHtml(t.day)+'</small><div>'+(t.action==='BUY'?'买入':'卖出')+
-        ' '+t.grid+' 格 @ '+t.price+' × '+t.shares+' 股</div></div>').join('') || '<p class="muted">该区间未触发网格交易</p>');
+        ' '+t.grid+' 格 @ '+t.price+' × '+t.shares+' 股</div></div>').join('') || '<p class="empty">该区间未触发网格交易</p>');
   };
 
-  async function load(keep = false) {
+  async function load(keep = false, allowDailyFallback = false) {
     const version = ++generation;
     if (!keep) {
       history = [];
@@ -419,18 +449,19 @@
       setPeriod(days, followLatest);
     } catch (error) {
       if (version !== generation) return;
+      if (allowDailyFallback && minutes && isHk()) {
+        minutes = 0;
+        $('chart-kind').value = '0';
+        $('chart-period').hidden = false;
+        await load();
+        if (version + 1 === generation && rows.length) $('chart-status').textContent += ' · 分钟行情暂缺，已显示日线';
+        return;
+      }
       $('chart-status').textContent = 'K 线加载失败 · ' + error.message;
       $('retry-chart').hidden = false;
     }
   }
 
-  function updateWatchButton() {
-    const button = $('toggle-watch');
-    if (!stock || isHk() || !window.StockApp) { button.hidden = true; return; }
-    const watched = StockApp.isWatched(stock.code);
-    button.hidden = false;
-    button.textContent = watched ? '移出自选' : '加入自选';
-  }
   function heldStocks() {
     const stocks = saved.portfolio?.stocks;
     const mainland = stocks?.length ? stocks : config?.portfolio?.filter(r => Number(r.shares) > 0) || [];
@@ -460,7 +491,7 @@
     const hk = config?.hkPortfolio?.find(r => r.code === code);
     if (hk) {
       stock = hk;
-      $('stock-position').textContent = '持仓 ' + hk.shares + ' 股 · 成本 ' + hk.cost + ' 港元';
+      $('stock-position').textContent = '持仓 ' + hk.shares + ' 股 · 成本 ' + hk.cost + ' 港元 · 现价 ' + (window.StockApp?.hkQuote?.(code)?.price ?? '—') + ' 港元';
     } else if (held) {
       stock = held;
       $('stock-position').textContent = '持仓 ' + held.shares + ' 股 · 成本 ' + held.cost + ' 元 · 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
@@ -469,28 +500,32 @@
       stock = row;
       $('stock-position').textContent = '持仓 0 股 · 成本 ' + row.cost + ' 元';
     } else {
-      const name = watched?.name || (saved.quotes?.[code]?.name) || code;
+      const name = window.StockApp?.watchName?.(code) || watched?.name || (saved.quotes?.[code]?.name) || code;
       stock = {code, name, shares: 0, cost: 0};
-      $('stock-position').textContent = '自选股（未持仓）· 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
+      if (isHk()) $('stock-position').textContent = '自选股（未持仓）· 现价 ' + (window.StockApp?.hkQuote?.(code)?.price ?? '—') + ' 港元';
+      else $('stock-position').textContent = '自选股（未持仓）· 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
     }
     $('stock-name').textContent = stock.name;
     $('stock-code').textContent = stock.code;
-    $('target-settings').hidden = isHk();
-    $('grid-sim').hidden = isHk();
+    $('target-settings').hidden = false;
+    $('target-unit').textContent = isHk() ? '港元' : '元';
+    $('grid-sim').hidden = false;
+    $('hk-grid-actions').hidden = !isHk() || !hk;
+    $('sim-result').innerHTML = '';
+    $('sim-status').textContent = '';
     $('target-settings').open = false;
     $('target-price').value = '';
     $('target-direction').value = 'up';
     $('target-feedback').textContent = '';
-    updateWatchButton();
     renderTargets();
     renderStockSwitch();
-    load();
+    load(false,true);
   }
   document.addEventListener('click', event => {
     if (dialog.open) return;
     const button = event.target.closest('[data-stock]');
     if (!button) return;
-    minutes = /^\d{5}$/.test(button.dataset.stock) ? 0 : DEFAULT_MINUTES;
+    minutes = DEFAULT_MINUTES;
     if ($('chart-kind')) $('chart-kind').value = String(minutes);
     if ($('chart-indicator')) $('chart-indicator').value = 'MACD';
     if ($('chart-period')) $('chart-period').hidden = minutes > 0;
@@ -499,11 +534,6 @@
   });
   $('prev-stock').onclick = () => switchStock(-1);
   $('next-stock').onclick = () => switchStock(1);
-  $('toggle-watch').onclick = () => {
-    if (!stock || isHk() || !window.StockApp) return;
-    StockApp.toggleWatch(stock.code, stock.name);
-    updateWatchButton();
-  };
   document.addEventListener('hk-quotes-updated', () => {
     if (dialog.open && isHk()) load(true);
   });

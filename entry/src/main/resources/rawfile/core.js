@@ -20,7 +20,16 @@
     const time = fields[18] || '';
     if (!(price > 0) || !Number.isFinite(price) || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
         !/^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time)) return null;
-    return {price, stamp: day + ' ' + time};
+    return {price, previousClose: Number(fields[3]) || null, stamp: day + ' ' + time};
+  }
+
+  function liveHkQuote(quote, at) {
+    if (!quote || typeof quote.stamp !== 'string' || !(quote.price > 0)) return false;
+    const local = new Date(at + 8 * 3600000).toISOString();
+    const age = at - Date.parse(quote.stamp.replace(' ', 'T') + '+08:00');
+    const inSession = time => (time >= '09:30' && time <= '12:00') || (time >= '13:00' && time <= '16:10');
+    return quote.stamp.slice(0, 10) === local.slice(0, 10) && age >= -90000 && age <= 300000 &&
+      inSession(local.slice(11, 16)) && inSession(quote.stamp.slice(11, 16));
   }
 
   function hkChartBars(payload, code, minutes, until) {
@@ -146,12 +155,45 @@
 
   function gridPrecision(code) {
     code = String(code);
+    if (/^\d{5}$/.test(code)) return 3;
     return code.startsWith('15') || code.startsWith('16') || code.startsWith('51') ||
       code.startsWith('56') || code.startsWith('58') ? 3 : 2;
   }
 
   function gridPrice(basePrice, stepPct, gridNum, code) {
     return roundTo(basePrice * (1 + gridNum * stepPct / 100), gridPrecision(code));
+  }
+
+  function validHkGrid(g) {
+    return !!g && Number.isFinite(g.base_price) && g.base_price > 0 && Number.isFinite(g.step_pct) &&
+      g.step_pct > 0 && g.base_price*g.step_pct/100 >= 0.001 &&
+      Number.isSafeInteger(g.shares_per_grid) && g.shares_per_grid > 0 &&
+      [g.max_buy_grid,g.max_sell_grid].every(n=>Number.isInteger(n) && n>=0 && n<=100) &&
+      g.step_pct*g.max_buy_grid < 100;
+  }
+
+  function updateHkGrid(grid, quote, name, code) {
+    if (!grid.cfg) {
+      if (!(grid.shares > 0) || !Number.isFinite(quote.price) || quote.price <= 0) return '';
+      const step = Math.max(3, Math.ceil(0.1 / quote.price));
+      grid.cfg = {base_price:quote.price, step_pct:step, shares_per_grid:Math.min(100,grid.shares),
+        max_buy_grid:Math.min(2,Math.ceil(100/step)-1), max_sell_grid:2};
+    }
+    const old = grid.info?.current;
+    grid.info = hkGridAtQuote(grid.cfg,old,quote.price);
+    if (old == null || old === grid.info.current) return '';
+    return name+' '+code+' · 网格'+(grid.info.current>old?'卖出':'买入')+
+      '：现价 '+quote.price+' 港元，第 '+grid.info.current+' 格，每格 '+grid.cfg.shares_per_grid+' 股';
+  }
+
+  function hkGridAtQuote(cfg, previous, price) {
+    const levelPrice = n => roundTo(cfg.base_price * (1 + n * cfg.step_pct / 100), 3);
+    let level = previous ?? 0;
+    while (level < cfg.max_sell_grid && price >= levelPrice(level + 1)) level++;
+    while (level > -cfg.max_buy_grid && price <= levelPrice(level - 1)) level--;
+    const point = n => ({level:n, price:levelPrice(n)});
+    return {current:level,buy:level > -cfg.max_buy_grid ? point(level-1) : null,
+      sell:level < cfg.max_sell_grid ? point(level+1) : null};
   }
 
   function sellableShares(row, day) {
@@ -203,34 +245,38 @@
   function validateConfig(cfg) {
     const errors = [];
     if (!cfg || typeof cfg !== 'object') return {ok: false, errors: ['配置格式错误'], config: null};
-    const portfolio = [];
-    if (!Array.isArray(cfg.portfolio)) {
-      errors.push('持仓列表格式错误');
-    } else {
-      const seen = new Set();
-      cfg.portfolio.forEach((row, i) => {
-        const code = String(row?.code ?? '').trim();
-        const name = String(row?.name ?? '').trim();
-        const shares = toNumber(row?.shares);
-        const cost = toNumber(row?.cost);
-        const label = code || ('第 ' + (i + 1) + ' 只');
-        if (!/^\d{6}$/.test(code)) errors.push(label + ' 代码必须是 6 位数字');
-        else if (seen.has(code)) errors.push(label + ' 代码重复');
-        if (code) seen.add(code);
-        if (!name) errors.push(label + ' 名称不能为空');
-        if (!Number.isInteger(shares) || shares < 0) errors.push(label + ' 股数必须是非负整数');
-        if (!(cost > 0)) errors.push(label + ' 成本必须大于 0');
-        if (/^\d{6}$/.test(code) && name && Number.isInteger(shares) && shares >= 0 && cost > 0) {
-          const holding = {code, name, shares, cost};
-          if (row.available != null) {
-            if (!Number.isSafeInteger(row.available) || row.available < 0 || row.available > shares ||
-                !/^\d{4}-\d{2}-\d{2}$/.test(row.availableDay)) errors.push(label+' 可卖股数或核对日期无效');
-            else Object.assign(holding,{available:row.available,availableDay:row.availableDay});
+    function holdings(input, pattern, digits) {
+      const out = [];
+      if (!Array.isArray(input)) {
+        errors.push('持仓列表格式错误');
+      } else {
+        const seen = new Set();
+        input.forEach((row, i) => {
+          const code = String(row?.code ?? '').trim();
+          const name = String(row?.name ?? '').trim();
+          const shares = toNumber(row?.shares);
+          const cost = toNumber(row?.cost);
+          const label = code || ('第 ' + (i + 1) + ' 只');
+          if (!pattern.test(code)) errors.push(label + ' 代码必须是 ' + digits + ' 位数字');
+          else if (seen.has(code)) errors.push(label + ' 代码重复');
+          if (code) seen.add(code);
+          if (!name) errors.push(label + ' 名称不能为空');
+          if (!Number.isInteger(shares) || shares < 0) errors.push(label + ' 股数必须是非负整数');
+          if (!(cost > 0)) errors.push(label + ' 成本必须大于 0');
+          if (pattern.test(code) && name && Number.isInteger(shares) && shares >= 0 && cost > 0) {
+            const holding = {code, name, shares, cost};
+            if (row.available != null) {
+              if (!Number.isSafeInteger(row.available) || row.available < 0 || row.available > shares ||
+                  !/^\d{4}-\d{2}-\d{2}$/.test(row.availableDay)) errors.push(label+' 可卖股数或核对日期无效');
+              else Object.assign(holding,{available:row.available,availableDay:row.availableDay});
+            }
+            out.push(holding);
           }
-          portfolio.push(holding);
-        }
-      });
+        });
+      }
+      return out;
     }
+    const portfolio = holdings(cfg.portfolio, /^\d{6}$/, 6);
     const grid = {};
     if (cfg.grid != null && (typeof cfg.grid !== 'object' || Array.isArray(cfg.grid))) {
       errors.push('网格配置格式错误');
@@ -278,6 +324,7 @@
       }
     }
     const config = {portfolio, grid, halfDays};
+    if (cfg.hkPortfolio !== undefined) config.hkPortfolio = holdings(cfg.hkPortfolio, /^\d{5}$/, 5);
     if (cfg.calendar != null) config.calendar = calendar;
     return {ok: errors.length === 0, errors, config};
   }
@@ -295,6 +342,7 @@
     if (override && typeof override === 'object' && Array.isArray(override.portfolio) &&
       override.grid && typeof override.grid === 'object' && !Array.isArray(override.grid)) {
       cfg.portfolio = override.portfolio;
+      if (Array.isArray(override.hkPortfolio)) cfg.hkPortfolio = override.hkPortfolio;
       cfg.grid = override.grid;
       cfg.halfDays = Array.isArray(override.halfDays) ? override.halfDays : cfg.halfDays;
       if (override.calendar && typeof override.calendar === 'object' && !Array.isArray(override.calendar)) {
@@ -317,6 +365,7 @@
         if (prev[t.code + '-' + t.direction]) state[t.code + '-' + t.direction] = prev[t.code + '-' + t.direction];
         continue;
       }
+      const unit = /^\d{5}$/.test(t.code) ? ' 港元' : ' 元';
       const key = t.code + '-' + t.direction;
       const price = quotes[t.code]?.price;
       const live = liveCodes.includes(t.code) && Number.isFinite(price) && price > 0;
@@ -328,8 +377,8 @@
         if (peak !== undefined && peak > 0) {
           state[key] = {peak};
           if (live && price <= peak * (1 - pct / 100)) {
-            messages.push(t.name + ' ' + t.code + ' · 回落止盈：现价 ' + price + ' 元，较高点 ' + peak +
-              ' 元回撤 ' + (((peak - price) / peak) * 100).toFixed(1) + '%（阈值 ' + pct + '%）');
+            messages.push(t.name + ' ' + t.code + ' · 回落止盈：现价 ' + price + unit + '，较高点 ' + peak + unit +
+              '回撤 ' + (((peak - price) / peak) * 100).toFixed(1) + '%（阈值 ' + pct + '%）');
             delete state[key];
             continue;
           }
@@ -341,19 +390,32 @@
       if (t.repeat) {
         const lastDay = prev[key]?.triggeredDay;
         if (reached && lastDay !== day) {
-          messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + ' 元，' +
-            (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + ' 元');
+          messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + unit + '，' +
+            (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + unit);
           state[key] = {triggeredDay: day};
         } else if (lastDay) state[key] = {triggeredDay: lastDay};
         pending.push(t);
         continue;
       }
       if (reached) {
-        messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + ' 元，' +
-          (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + ' 元');
+        messages.push(t.name + ' ' + t.code + ' · 自定义到价：现价 ' + price + unit + '，' +
+          (t.direction === 'up' ? '上涨目标 ' : '下跌目标 ') + t.price + unit);
       } else pending.push(t);
     }
     return {messages, pending, state};
+  }
+
+  function stepHkTargets(book, code, quote, day) {
+    const snapshot = JSON.parse(book);
+    const result = evaluateTargets(snapshot.targets, {[code]:quote}, [code], {day,state:snapshot.state});
+    const grid = snapshot.grids?.[code];
+    if (grid) {
+      const message = updateHkGrid(grid,quote,grid.name,code);
+      if (message) result.messages.push(message);
+    }
+    const rule = grid?.info ? {code,name:grid.name,buyLevel:grid.info.buy?.level??null,buyPrice:grid.info.buy?.price??null,
+      sellLevel:grid.info.sell?.level??null,sellPrice:grid.info.sell?.price??null,shares:grid.cfg.shares_per_grid} : null;
+    return {book:JSON.stringify({...snapshot,targets:result.pending,state:result.state}),messages:result.messages,rule};
   }
 
   function buildRules({tick, config, targets, tradingDay, day}) {
@@ -492,7 +554,7 @@
   function addWatch(watch, code, name) {
     const list = Array.isArray(watch) ? watch.slice() : [];
     const c = String(code || '').trim();
-    if (!/^\d{6}$/.test(c)) return {ok: false, error: '股票代码必须是 6 位数字', list};
+    if (!/^\d{5,6}$/.test(c)) return {ok: false, error: '请输入 5 位港股或 6 位 A 股代码', list};
     if (list.some(w => w.code === c)) return {ok: false, error: '已在自选列表中', list};
     list.push({code: c, name: String(name || '').trim() || c});
     return {ok: true, list};
@@ -530,7 +592,7 @@
     const s = state || {};
     const backup = {app: 'stock-monitor', version: 1, exported_at: Date.now()};
     for (const key of ['configOverride', 'watch', 'targets', 'trades', 'snapshots', 'scanHistory',
-      'pendingGrid', 'state', 'pctState', 'events', 'brokerTotals', 'scanner']) {
+      'pendingGrid', 'hkGrids', 'state', 'pctState', 'events', 'brokerTotals', 'scanner']) {
       if (s[key] !== undefined && s[key] !== null) backup[key] = s[key];
     }
     return backup;
@@ -544,9 +606,15 @@
       return {ok: false, errors: ['备份文件格式错误'], data: null};
     }
     const known = ['configOverride', 'config', 'watch', 'targets', 'trades', 'snapshots', 'scanHistory',
-      'pendingGrid', 'state', 'pctState', 'events', 'brokerTotals', 'scanner', 'portfolio', 'grid'];
+      'pendingGrid', 'hkGrids', 'state', 'pctState', 'events', 'brokerTotals', 'scanner', 'portfolio', 'grid'];
     if (!known.some(k => k in obj)) return {ok: false, errors: ['备份文件缺少可识别的字段'], data: null};
     const data = {};
+    if (obj.hkGrids !== undefined) {
+      if (!obj.hkGrids || typeof obj.hkGrids !== 'object' || Array.isArray(obj.hkGrids) ||
+          !Object.entries(obj.hkGrids).every(([code,g])=>/^\d{5}$/.test(code) && (g === null || validHkGrid(g)))) {
+        errors.push('备份港股网格参数无效');
+      } else data.hkGrids = obj.hkGrids;
+    }
     const cfgRaw = obj.configOverride !== undefined ? obj.configOverride : (obj.config !== undefined ? obj.config : null);
     if (cfgRaw !== null) {
       const res = validateConfig(cfgRaw);
@@ -559,11 +627,11 @@
       else data.configOverride = cfg.config;
     }
     if (obj.watch !== undefined) {
-      data.watch = Array.isArray(obj.watch) ? obj.watch.filter(w => w && /^\d{6}$/.test(String(w.code || '')))
+      data.watch = Array.isArray(obj.watch) ? obj.watch.filter(w => w && /^\d{5,6}$/.test(String(w.code || '')))
         .map(w => ({code: String(w.code), name: String(w.name || w.code)})) : [];
     }
     if (obj.targets !== undefined) {
-      data.targets = Array.isArray(obj.targets) ? obj.targets.filter(t => t && /^\d{6}$/.test(String(t.code || '')) &&
+      data.targets = Array.isArray(obj.targets) ? obj.targets.filter(t => t && /^\d{5,6}$/.test(String(t.code || '')) &&
         (t.direction === 'up' || t.direction === 'down') && Number(t.price) > 0)
         .map(t => ({code: String(t.code), name: String(t.name || t.code), direction: t.direction, price: Number(t.price)})) : [];
     }
@@ -1075,7 +1143,7 @@
       if (!g) continue;
       gridCapital += (Number(g.base_price) || 0) * (Number(g.shares_per_grid) || 0) * (Number(g.max_buy_grid) || 0);
     }
-    return {top1Pct: pct(values[0] || 0), top3Pct: pct(values[0] + values[1] + values[2]),
+    return {top1Pct: pct(values[0] || 0), top3Pct: pct(values.slice(0,3).reduce((sum,v)=>sum+v,0)),
       maxDrawdownPct: roundTo(maxDrawdown, 2), gridCapital: roundTo(gridCapital, 2),
       gridCapitalPct: pct(gridCapital), holdings: stocks.length};
   }
@@ -1119,8 +1187,8 @@
   }
 
   const StockCore = {searchStocks, calcIndicators, calcIntradayTurns, gridMinuteReports, calcDivergence, evaluateScanPicks, briefText, readTradesImage, simulateGrid,
-    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, hkChartBars, parseHkQuote, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
-    gridPrice, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
+    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, stepHkTargets, liveHkQuote, hkChartBars, parseHkQuote, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
+    gridPrice, validHkGrid, hkGridAtQuote, updateHkGrid, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
     fmtMoney, signedMoney, summaryText, scanDiff, mergePendingGrid, addWatch, removeWatch, upsertSnapshot,
     recordScanHistory, buildBackup, parseBackup};
   if (typeof module !== 'undefined' && module.exports) module.exports = StockCore;
