@@ -329,7 +329,7 @@ test('chart.js 进入 K 线默认 1 分钟视图', async () => {
   context.Core = context.StockCore;
   vm.runInContext(fs.readFileSync(path.join(RAW, 'chart.js'), 'utf8'), context, {filename: 'chart.js'});
 
-  const open = () => { for (const fn of handlers.click || []) fn({target: {closest: () => ({dataset: {stock: '002475'}})}}); };
+  const open = (code = '002475') => { for (const fn of handlers.click || []) fn({target: {closest: () => ({dataset: {stock: code}})}}); };
   const tick = () => new Promise(r => setTimeout(r, 20));
 
   open();
@@ -353,4 +353,43 @@ test('chart.js 进入 K 线默认 1 分钟视图', async () => {
   assert.equal(listed('chart-kind').value, '1', '重新进入 K 线回到默认 1 分钟');
   assert.equal(listed('chart-indicator').value, 'MACD', '重新进入 K 线回到默认 MACD');
   assert.match(listed('chart-status').textContent, /1 分钟 K 线/);
+
+  listed('stock-detail').close();
+  context.config.hkPortfolio = [{code:'00981', name:'中芯国际', cost:51, shares:500}];
+  context.request = async path => {
+    if (path === 'api/hkminutes/00981') return JSON.stringify({data:{code:'00981', trends:[
+      '2026-12-18 11:59,50,51,52,49,100', '2026-12-18 12:00,51,52,53,50,200',
+      '2026-12-18 13:01,53,54,55,52,300', '2026-12-18 15:59,54,55,56,53,400'
+    ]}});
+    if (path === 'api/hkhistory/00981') return JSON.stringify({data:{hk00981:{qfqday:[
+      ['2026-12-17','50','51','52','49','1000']
+    ]}}});
+    throw Error(path);
+  };
+  open('00981');
+  await tick();
+  assert.match(listed('stock-position').textContent, /500 股.*港元/);
+  assert.match(listed('chart-status').textContent, /1 个交易日.*前复权/);
+  assert.equal(listed('chart-period').hidden, false);
+  listed('chart-kind').value = '1';
+  listed('chart-kind').onchange();
+  await tick();
+  assert.match(listed('chart-status').textContent, /1 分钟 K 线 · 共 3 根/);
+  listed('chart-kind').value = '60';
+  listed('chart-kind').onchange();
+  await tick();
+  assert.match(listed('chart-status').textContent, /60 分钟 K 线 · 共 2 根/);
+  assert.match(listed('bar-day').textContent, /14:00/);
+  listed('prev-bar').onclick();
+  assert.match(listed('bar-day').textContent, /12:00/);
+  assert.match(listed('bar-data').innerHTML, /53.00/);
+  listed('chart-kind').value = '0';
+  listed('chart-kind').onchange();
+  await tick();
+  assert.match(listed('chart-status').textContent, /1 个交易日.*前复权/);
+  assert.equal(listed('target-settings').hidden, true);
+  listed('prev-stock').onclick();
+  await tick();
+  assert.equal(listed('target-settings').hidden, false);
+
 });

@@ -58,7 +58,7 @@ test('app.js 启动与渲染冒烟', async () => {
   const context = {
     console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {},
     location: {origin: 'https://stock-monitor.invalid'},
-    TextDecoder, Uint8Array, ArrayBuffer, URL, JSON, Math, Date, Number, String, Object, Array, Set, Map, Promise, Error, RegExp,
+    Event, TextDecoder, Uint8Array, ArrayBuffer, URL, JSON, Math, Date, Number, String, Object, Array, Set, Map, Promise, Error, RegExp,
     localStorage: {
       getItem: k => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => store.set(k, String(v)),
@@ -97,11 +97,31 @@ test('app.js 启动与渲染冒烟', async () => {
 
   assert.match(listed('hk-position-list').innerHTML, /中芯国际.*00981\.HK.*500 股.*56\.811 港元.*28,405\.50 港元/);
   assert.equal(listed('hk-positions').hidden, false);
+  assert.match(listed('hk-position-list').innerHTML, /data-stock="00981"/);
   assert.match(listed('hk-position-list').innerHTML, /市值 25,525.00 港元/);
   assert.match(listed('hk-position-list').innerHTML, /浮动盈亏 -2,880.50 港元/);
   assert.match(listed('hk-position-list').innerHTML, /2026-12-18 09:20:17/);
   assert.match(listed('position-list').innerHTML, /立讯精密/);
   assert.match(listed('position-list').innerHTML, /模拟网格累计收益 800\.00/);
+  assert.match(listed('position-list').innerHTML, /上涨目标价 60.00 元 · 还差 3.45%/);
+  assert.match(listed('position-list').innerHTML, /\+1.75%/);
+  assert.equal(listed('day-pnl').textContent, '+3,206.00');
+  assert.equal(listed('day-return').textContent, '+1.10%');
+  assert.deepEqual(Array.from(vm.runInContext(`
+    (() => {
+      const day = '2026-12-17';
+      const rows = ['a','b','c'].map(code => ({code}));
+      rows[1].gridInfo = {buy:{price:9.5}};
+      const cache = {quotes:{a:{price:10},b:{price:10}}, targets:[
+        {code:'a',direction:'up',price:10.1,expires:'2026-12-16'},
+        {code:'a',direction:'down',price:10,repeat:true},
+        {code:'a',direction:'trail',price:12,pct:10}],
+        targetState:{'a-down':{triggeredDay:day},'a-trail':{peak:12}}};
+      const reminders = new Map(rows.map(r=>[r.code,nearestReminder(r,cache,day)]));
+      const sorted = orderPositions(rows.reverse(),new Map(),'nearest',reminders);
+      return [sorted.map(r=>r.code).join(''),reminders.get('a').label,reminders.get('a').gap];
+    })()
+  `,context)), ['abc','回落止盈价',0]);
   assert.match(listed('watch-list').innerHTML, /京东方A/);
   assert.match(listed('watch-list').innerHTML, /观望/);
   assert.match(listed('pending-grid').innerHTML, /核对实际成交/);

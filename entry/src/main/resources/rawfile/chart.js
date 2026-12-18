@@ -8,6 +8,7 @@
   const DEFAULT_MINUTES = 1;
   let minutes = DEFAULT_MINUTES;
   let turns = [];
+  const isHk = () => /^\d{5}$/.test(stock?.code);
   const averages = [{period:5, key:'ma5', color:'#985018'}, {period:20, key:'ma20', color:'#5659a8'}];
   const overlayColors = {buy:'#a72e32', sl:'#117051', tp:'#985018', grid:'#5659a8'};
 
@@ -179,7 +180,7 @@
     if (!rows.length) return;
     $('chart-status').textContent = (minutes
       ? latestDay+' · '+minutes+' 分钟 K 线 · 共 '+rows.length+' 根 · 按周期结束时间标记'
-      : '共 '+rows.length+' 个交易日 · 点选查看当日数据') + divergenceSummary();
+      : '共 '+rows.length+' 个交易日'+(isHk() ? ' · 港元 · 前复权' : '')+' · 点选查看当日数据') + divergenceSummary();
     const lastTurn = turns.at(-1);
     if (lastTurn) $('chart-status').textContent += ' · 最近' + turnDescription(lastTurn);
     const index = rows.findIndex(r => r.day === day);
@@ -396,15 +397,18 @@
     }
     $('retry-chart').hidden = true;
     try {
-      const raw = JSON.parse(await request('api/' + (minutes ? 'minute'+minutes : 'history') + '/' + symbol(stock.code)));
+      const path = isHk() ? (minutes ? 'hkminutes/' : 'hkhistory/') + stock.code :
+        (minutes ? 'minute'+minutes : 'history') + '/' + symbol(stock.code);
+      const payload = JSON.parse(await request('api/' + path));
       if (version !== generation) return;
       const pattern = minutes ? /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/ : /^\d{4}-\d{2}-\d{2}$/;
+      const raw = isHk() ? StockCore.hkChartBars(payload, stock.code, minutes, cnDay() + ' ' + cnTime()) : payload;
       const data = raw.filter(r => r && pattern.test(r.day)).map(r => ({
         day:r.day, open:+r.open, close:+r.close, high:+r.high, low:+r.low, volume:+r.volume
       })).filter(r => [r.open,r.close,r.high,r.low,r.volume].every(Number.isFinite) &&
         r.low > 0 && r.low <= Math.min(r.open,r.close) && r.high >= Math.max(r.open,r.close) && r.volume >= 0)
         .sort((a,b) => a.day.localeCompare(b.day));
-      if (!minutes) mergeQuote(data, saved.quotes[stock.code], cnDay());
+      if (!minutes && !isHk()) mergeQuote(data, saved.quotes[stock.code], cnDay());
       if (!data.length) throw Error('暂无该周期行情');
       const followLatest = !rows.length || selected === rows.length - 1;
       history = data;
@@ -422,16 +426,15 @@
 
   function updateWatchButton() {
     const button = $('toggle-watch');
-    if (!stock || !window.StockApp) { button.hidden = true; return; }
+    if (!stock || isHk() || !window.StockApp) { button.hidden = true; return; }
     const watched = StockApp.isWatched(stock.code);
     button.hidden = false;
     button.textContent = watched ? '移出自选' : '加入自选';
   }
   function heldStocks() {
     const stocks = saved.portfolio?.stocks;
-    if (Array.isArray(stocks) && stocks.length) return stocks.filter(r => r && r.code);
-    const cfg = config?.portfolio;
-    return Array.isArray(cfg) ? cfg.filter(r => r && r.code && Number(r.shares) > 0) : [];
+    const mainland = stocks?.length ? stocks : config?.portfolio?.filter(r => Number(r.shares) > 0) || [];
+    return [...mainland, ...(config?.hkPortfolio || [])].filter(r => r && r.code);
   }
   function renderStockSwitch() {
     const box = $('stock-switch');
@@ -454,7 +457,11 @@
   function openStock(code) {
     const held = (saved.portfolio?.stocks || config?.portfolio || []).find(r => r.code === code);
     const watched = (window.StockApp ? (saved.watchRows || []).find(r => r.code === code) : null) || null;
-    if (held) {
+    const hk = config?.hkPortfolio?.find(r => r.code === code);
+    if (hk) {
+      stock = hk;
+      $('stock-position').textContent = '持仓 ' + hk.shares + ' 股 · 成本 ' + hk.cost + ' 港元';
+    } else if (held) {
       stock = held;
       $('stock-position').textContent = '持仓 ' + held.shares + ' 股 · 成本 ' + held.cost + ' 元 · 现价 ' + (saved.quotes?.[code] ? money(saved.quotes[code].price) : '—') + ' 元';
     } else if (held === undefined && config?.portfolio?.some(r => r.code === code)) {
@@ -468,6 +475,8 @@
     }
     $('stock-name').textContent = stock.name;
     $('stock-code').textContent = stock.code;
+    $('target-settings').hidden = isHk();
+    $('grid-sim').hidden = isHk();
     $('target-settings').open = false;
     $('target-price').value = '';
     $('target-direction').value = 'up';
@@ -481,22 +490,25 @@
     if (dialog.open) return;
     const button = event.target.closest('[data-stock]');
     if (!button) return;
-    minutes = DEFAULT_MINUTES;
-    if ($('chart-kind')) $('chart-kind').value = String(DEFAULT_MINUTES);
+    minutes = /^\d{5}$/.test(button.dataset.stock) ? 0 : DEFAULT_MINUTES;
+    if ($('chart-kind')) $('chart-kind').value = String(minutes);
     if ($('chart-indicator')) $('chart-indicator').value = 'MACD';
-    if ($('chart-period')) $('chart-period').hidden = true;
+    if ($('chart-period')) $('chart-period').hidden = minutes > 0;
     dialog.showModal();
     openStock(button.dataset.stock);
   });
   $('prev-stock').onclick = () => switchStock(-1);
   $('next-stock').onclick = () => switchStock(1);
   $('toggle-watch').onclick = () => {
-    if (!stock || !window.StockApp) return;
+    if (!stock || isHk() || !window.StockApp) return;
     StockApp.toggleWatch(stock.code, stock.name);
     updateWatchButton();
   };
+  document.addEventListener('hk-quotes-updated', () => {
+    if (dialog.open && isHk()) load(true);
+  });
   document.addEventListener('quotes-updated', () => {
-    if (!dialog.open) return;
+    if (!dialog.open || isHk()) return;
     if (minutes) { load(true); return; }
     if (!rows.length) return;
     const followLatest = selected === rows.length - 1;

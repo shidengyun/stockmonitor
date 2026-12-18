@@ -143,6 +143,17 @@ function remoteTargets(path: string): RemoteTarget[] {
   if (kind === 'hkquote' && /^\d{5}$/.test(symbol)) {
     return [{ url: 'https://hq.sinajs.cn/list=rt_hk' + symbol, referer: 'https://finance.sina.com.cn/' }];
   }
+  if (/^\d{5}$/.test(symbol)) {
+    if (kind === 'hkminutes') {
+      return [{ url: 'https://push2his.eastmoney.com/api/qt/stock/trends2/get?secid=116.' + symbol +
+        '&ndays=5&fields1=f1,f2,f3,f4,f5,f8&fields2=f51,f52,f53,f54,f55,f56,f57,f58',
+        referer: 'https://quote.eastmoney.com/' }];
+    }
+    if (kind === 'hkhistory') {
+      return [{ url: 'https://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?param=hk' + symbol +
+        ',day,,,320,qfq', referer: 'https://gu.qq.com/' }];
+    }
+  }
   if (kind === 'quote' && symbol.split(',').length <= 20 && symbol.split(',').every((s: string) => symbolPattern.test(s))) {
     return [
       { url: 'https://hq.sinajs.cn/list=' + symbol, referer: 'https://finance.sina.com.cn/' },

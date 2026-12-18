@@ -23,6 +23,40 @@
     return {price, stamp: day + ' ' + time};
   }
 
+  function hkChartBars(payload, code, minutes, until) {
+    if (!minutes) {
+      const stock = payload?.data?.['hk' + code];
+      return (stock?.qfqday || stock?.day || []).map(([day, open, close, high, low, volume]) =>
+        ({day, open, close, high, low, volume}));
+    }
+    if (payload?.data?.code !== code || !Array.isArray(payload.data.trends)) return [];
+    const buckets = new Map();
+    for (const row of payload.data.trends) {
+      const [stamp, op, cl, hi, lo, vol] = row.split(',');
+      if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(stamp) || stamp + ':00' > until) continue;
+      const [open, close, high, low, volume] = [op, cl, hi, lo, vol].map(Number);
+      if (![open, close, high, low, volume].every(Number.isFinite) || low <= 0 ||
+          low > Math.min(open, close) || high < Math.max(open, close) || volume < 0) continue;
+      const minute = Number(stamp.slice(11, 13)) * 60 + Number(stamp.slice(14));
+      const start = minute <= 720 ? 570 : 780;
+      const end = start === 570 ? 720 : 960;
+      if (minute < start || minute > 970) continue;
+      // 分时源以分钟结束时间标记，上午九点半的开市成交并入首个多分钟周期。
+      const stop = minutes === 1 ? minute : minute > 960 ? 970 :
+        Math.min(end, start + minutes * Math.max(1, Math.ceil((minute - start) / minutes)));
+      const day = stamp.slice(0, 11) + String(Math.floor(stop / 60)).padStart(2, '0') + ':' +
+        String(stop % 60).padStart(2, '0') + ':00';
+      const bar = buckets.get(day);
+      if (bar) {
+        bar.high = Math.max(bar.high, high);
+        bar.low = Math.min(bar.low, low);
+        bar.close = close;
+        bar.volume += volume;
+      } else buckets.set(day, {day, open, high, low, close, volume});
+    }
+    return [...buckets.values()];
+  }
+
   function chunk(list, size) {
     const out = [];
     const arr = Array.isArray(list) ? list : [];
@@ -1085,7 +1119,7 @@
   }
 
   const StockCore = {searchStocks, calcIndicators, calcIntradayTurns, gridMinuteReports, calcDivergence, evaluateScanPicks, briefText, readTradesImage, simulateGrid,
-    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, parseHkQuote, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
+    riskOverview, tradesCsv, monthlySummary, sellableShares, dailyAttribution, readHoldingsImage, roundTo, symbol, chunk, hkChartBars, parseHkQuote, parseQuotes, normalizeBars, normalizeCap, gridPrecision,
     gridPrice, applyTrade, validateConfig, mergeConfig, evaluateTargets, buildRules, computeSnapshot,
     fmtMoney, signedMoney, summaryText, scanDiff, mergePendingGrid, addWatch, removeWatch, upsertSnapshot,
     recordScanHistory, buildBackup, parseBackup};

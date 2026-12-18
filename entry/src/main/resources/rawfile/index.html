@@ -1,12 +1,17 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'">
 <title>持仓监控</title><link rel="stylesheet" href="screen.css"><main>
 <header><div><small>A 股与港股</small><h1>持仓监控</h1></div><button id="refresh" disabled>刷新行情</button></header>
-<section class="summary"><label>A 股持仓市值（人民币元）</label><strong id="value">—</strong><span id="profit">等待行情</span><div id="day-pnl"></div></section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
+<section class="summary" aria-label="A 股持仓概览">
+  <div class="summary-caption"><b>A 股当日预估盈亏</b><small id="pnl-date"></small></div>
+  <div class="summary-result"><strong id="day-pnl">—</strong><span id="day-return" title="当日预估盈亏 ÷ 日初持仓市值"></span></div>
+  <small id="pnl-note">等待有效行情</small>
+  <div class="summary-totals"><div><small>持仓市值（元）</small><b id="value">—</b></div><div><small>持仓盈亏（元）</small><b id="profit">—</b></div></div>
+</section><p id="status" role="status">正在载入本机策略…</p><p id="warnings" hidden role="status"></p>
 <nav><button data-page="positions" aria-pressed="true">持仓</button><button data-page="watch">自选</button><button data-page="events">提醒</button><button data-page="trades">交易</button><button data-page="scan">扫描</button><button data-page="stats">统计</button><button data-page="config">配置</button></nav>
 <section id="positions">
 <label class="position-order">A 股持仓排序<select id="position-order">
   <option value="default">默认顺序</option><option value="gain">当日盈利优先</option>
-  <option value="loss">当日亏损优先</option><option value="weight">持仓占比从高到低</option>
+  <option value="nearest">离提醒最近</option><option value="loss">当日亏损优先</option><option value="weight">持仓占比从高到低</option>
 </select></label><div id="position-list"></div>
 <div id="hk-positions" hidden><h2>港股持仓</h2><div id="hk-position-list"></div></div></section>
 <section id="watch" hidden>

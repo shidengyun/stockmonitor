@@ -48,9 +48,35 @@ orderControl.onchange = () => {
   localStorage.setItem('position-order', orderControl.value);
   render(saved);
 };
-function orderPositions(stocks, daily, mode) {
+function nearestReminder(row, cache, day) {
+  const price = cache.quotes?.[row.code]?.price;
+  if (!Number.isFinite(price) || price <= 0) return null;
+  let nearest = null;
+  function consider(label, target, upward) {
+    if (!Number.isFinite(target) || target <= 0) return;
+    const gap = Math.max(0, upward ? target - price : price - target) / price * 100;
+    if (!nearest || gap < nearest.gap) nearest = {label, target, gap};
+  }
+  consider('网格买入价', row.gridInfo?.buy?.price, false);
+  consider('网格卖出价', row.gridInfo?.sell?.price, true);
+  for (const t of cache.targets || []) {
+    if (t.code !== row.code || (t.expires && t.expires < day)) continue;
+    const state = cache.targetState?.[t.code + '-' + t.direction];
+    if (t.repeat && state?.triggeredDay === day) continue;
+    if (t.direction === 'trail') {
+      if (state?.peak > 0) consider('回落止盈价', state.peak * (1 - t.pct / 100), false);
+      else consider('回落提醒激活价', t.price, true);
+    } else if (t.direction === 'up' || t.direction === 'down') {
+      consider(t.direction === 'up' ? '上涨目标价' : '下跌目标价', t.price, t.direction === 'up');
+    }
+  }
+  return nearest;
+}
+
+function orderPositions(stocks, daily, mode, reminders) {
   if (mode === 'default') return stocks;
   function score(row) {
+    if (mode === 'nearest') return reminders.get(row.code) ? -reminders.get(row.code).gap : undefined;
     if (mode === 'weight') return row.value;
     if (!daily.has(row.code)) return undefined;
     return mode === 'loss' ? -daily.get(row.code) : daily.get(row.code);
@@ -126,7 +152,8 @@ function renderHkPositions() {
       '<p class="'+(pnl >= 0 ? 'up' : 'down')+'">浮动盈亏 '+Core.signedMoney(pnl)+' 港元（'+
       ((quote.price/r.cost-1)*100).toFixed(2)+'%）</p>' : '';
     const status = hkStatus.get(r.code) || (quote ? '上次报价' : '等待行情');
-    return '<article><b>'+escapeHtml(r.name)+'</b> <small>'+escapeHtml(r.code)+'.HK</small>'+
+    return '<article><button type="button" class="stock-link" data-stock="'+escapeHtml(r.code)+'"><b>'+escapeHtml(r.name)+
+      '</b><small>'+escapeHtml(r.code)+'.HK · K 线 ›</small></button>'+
       '<p>'+r.shares+' 股 · 每股成本 '+r.cost+' 港元</p><p>持仓成本 '+money(r.shares*r.cost)+' 港元</p>'+
       valuation+'<p>'+status+(quote ? ' · 新浪 '+escapeHtml(quote.stamp)+'（香港时间）' : '')+'</p></article>';
   }).join('');
@@ -148,6 +175,7 @@ async function refreshHkQuotes() {
     }));
     renderHkPositions();
     write('hk-quotes', hkQuotes);
+    document.dispatchEvent(new Event('hk-quotes-updated'));
   } finally { hkRefreshing = false; }
 }
 
@@ -158,27 +186,44 @@ function render(cache) {
   if (!stocks) return;
   if (!p) {
     $('value').textContent = '—';
-    $('profit').textContent = '等待行情';
+    $('profit').textContent = '—';
   }
   if (p) {
     $('value').textContent = money(p.total_value);
-    $('profit').textContent = '持仓盈亏　' + money(p.total_profit) + ' 元　(' + p.total_profit_pct.toFixed(2) + '%)';
+    $('profit').textContent = Core.signedMoney(p.total_profit) + '（' + Core.signedMoney(p.total_profit_pct) + '%）';
   }
   const quoteDay = Object.values(cache.quotes || {}).map(q => q.stamp.slice(0,10)).sort().pop();
   const attribution = Core.dailyAttribution(quoteDay || cnDay(),stocks,cache.quotes,trades,openingFor(cache,quoteDay));
   lastAttribution = attribution;
   const daily = new Map(attribution.rows.map(r=>[r.code,r.pnl]));
-  $('day-pnl').textContent = daily.size ? quoteDay+' 预估盈亏　'+money(attribution.total)+' 元'+
-    (attribution.missing.length ? '（部分持仓待核对）' : '') : '当日预估盈亏　等待有效数据';
+  const openingValue = attribution.rows.reduce((sum, row) =>
+    sum + row.start * cache.quotes[row.code].previousClose, 0);
+  const complete = daily.size > 0 && !attribution.missing.length;
+  $('day-pnl').textContent = daily.size ? Core.signedMoney(attribution.total) : '—';
+  $('day-pnl').className = attribution.total > 0 ? 'gain' : attribution.total < 0 ? 'loss' : '';
+  $('day-return').textContent = complete && openingValue > 0
+    ? Core.signedMoney(100 * attribution.total / openingValue) + '%' : '';
+  $('pnl-date').textContent = quoteDay || '';
+  $('pnl-note').textContent = !daily.size ? '等待有效行情' : !complete ? '人民币元 · 部分持仓待核对' :
+    openingValue > 0 ? '人民币元 · 按日初持仓市值计算涨跌幅' : '人民币元 · 日初持仓市值为零';
   renderDaily(quoteDay,attribution);
   let background;
   try { if (typeof notices!=='undefined') background=JSON.parse(notices.monitorStatus()); } catch {}
   renderTargets();
   const expanded = new Set([...document.querySelectorAll('#position-list details[open]')].map(d => d.dataset.code));
-  $('position-list').innerHTML = orderPositions(stocks, daily, orderControl.value).map(r => {
+  const day = cnDay();
+  const reminders = new Map(stocks.map(r => [r.code, nearestReminder(r, cache, day)]));
+  $('position-list').innerHTML = orderPositions(stocks, daily, orderControl.value, reminders).map(r => {
     const quote = p && cache.quotes?.[r.code], s = r.signal, g = r.grid;
     const available = Core.sellableShares(config?.portfolio.find(item=>item.code===r.code),cnDay());
-    return '<article><button type="button" class="stock-link" data-stock="'+r.code+'"><span><b>'+escapeHtml(r.name)+'</b> <small>'+r.code+'</small></span><span class="quote-link"><span class="price">'+(quote?money(r.current):'—')+'</span><small>K 线 ›</small></span></button>'+
+    const change = quote && quote.previousClose > 0 ? (quote.price / quote.previousClose - 1) * 100 : null;
+    const reminder = reminders.get(r.code);
+    const digits = Core.gridPrecision(r.code);
+    const targetPrice = reminder?.target.toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:3});
+    return '<article><button type="button" class="stock-link position-link" data-stock="'+r.code+'"><span class="stock-id"><b>'+escapeHtml(r.name)+'</b><small>'+r.code+' · K 线 ›</small></span>'+
+      '<span class="quote-column"><small>现价</small><b class="price">'+(quote?quote.price.toFixed(digits):'—')+'</b></span>'+
+      '<span class="quote-column"><small>涨跌幅</small><b class="'+(change>0?'up':change<0?'down':'')+'">'+(change==null?'—':Core.signedMoney(change)+'%')+'</b></span></button>'+
+      (reminder ? '<p class="reminder-distance">'+reminder.label+' '+targetPrice+' 元 · '+(reminder.gap===0?'已达到':reminder.gap<0.01?'相差不足 0.01%':'还差 '+reminder.gap.toFixed(2)+'%')+'</p>' : '')+
       '<div class="row meta"><span>'+r.shares+' 股 · 可卖 '+(available ?? '待核对')+' · 成本 '+r.cost+'</span>'+(p?'<span class="'+(r.profit>=0?'up':'down')+'">盈亏 '+money(r.profit)+'</span>':'')+'</div>'+
       (p ? '<div class="row meta"><span>持仓占比 '+(p.total_value > 0 ? (100*r.value/p.total_value).toFixed(1)+'%' : '—')+'</span><span>当日 '+(daily.has(r.code)?money(daily.get(r.code))+' 元':'—')+'</span></div>' : '')+
       '<p>'+(quote?'行情 '+escapeHtml(quote.stamp):p?'缺少报价，按最近有效价或成本估值':'等待行情')+'</p>'+
@@ -255,6 +300,7 @@ function saveTargets(targets) {
   const updated = {...saved, targets};
   localStorage.setItem('monitor', JSON.stringify(updated));
   saved = updated;
+  render(saved);
   renderTargets();
 }
 $('target-form').onsubmit = event => {
